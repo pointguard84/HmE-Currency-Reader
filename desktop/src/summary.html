@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <title>ExileLens Top-20 Summary</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        background: transparent;
+        color: #e8e6e1;
+        font-family: system-ui, -apple-system, sans-serif;
+        overflow: hidden;
+      }
+      .shell {
+        width: 440px;
+        height: 580px;
+        background: rgba(17, 19, 25, 0.96);
+        border: 1px solid rgba(200, 155, 60, 0.6);
+        border-radius: 8px;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      .header {
+        -webkit-app-region: drag;
+        padding: 12px 14px;
+        background: #171921;
+        border-bottom: 1px solid #262a36;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .header h1 { font-size: 14px; color: #f5e6c4; letter-spacing: 0.03em; }
+      .header p { font-size: 11px; color: #8e94a6; margin-top: 2px; }
+      .close-btn {
+        -webkit-app-region: no-drag;
+        background: transparent;
+        border: none;
+        color: #9499a8;
+        font-size: 16px;
+        cursor: pointer;
+        padding: 4px 8px;
+        border-radius: 4px;
+      }
+      .close-btn:hover { background: #262a36; color: #fff; }
+      .total-bar {
+        padding: 12px 14px;
+        background: #13161e;
+        border-bottom: 1px solid #222632;
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-end;
+      }
+      .total-chaos {
+        font-family: Consolas, monospace;
+        font-size: 22px;
+        font-weight: 700;
+        color: #e5c07b;
+      }
+      .total-div { font-family: Consolas, monospace; font-size: 12px; color: #9499a8; margin-left: 8px; }
+      .list { flex: 1; overflow-y: auto; }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 14px;
+        border-bottom: 1px solid #1e212b;
+        gap: 10px;
+      }
+      .left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+      .rank { width: 20px; text-align: right; font-family: Consolas, monospace; font-size: 11px; color: #7a8094; }
+      .icon { width: 26px; height: 26px; object-fit: contain; flex-shrink: 0; }
+      .name { font-size: 12px; font-weight: 600; color: #ece9e2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .sub { font-size: 11px; font-family: Consolas, monospace; color: #83899b; }
+      .val { font-family: Consolas, monospace; font-size: 12px; font-weight: 700; color: #e5c07b; text-align: right; white-space: nowrap; }
+      .empty { padding: 36px 20px; text-align: center; font-size: 12px; color: #8e94a6; line-height: 1.5; }
+      .footer {
+        padding: 8px 14px;
+        background: #0f1117;
+        border-top: 1px solid #20232e;
+        font-size: 11px;
+        font-family: Consolas, monospace;
+        color: #7a8094;
+        display: flex;
+        justify-content: space-between;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <div class="header">
+        <div>
+          <h1>ExileLens · Top 20 Summary</h1>
+          <p id="meta">Lädt...</p>
+        </div>
+        <button class="close-btn" id="closeBtn" title="Schließen">×</button>
+      </div>
+      <div class="total-bar">
+        <div>
+          <div style="font-size:11px;color:#8e94a6;">Gesamtwert (alle gespeicherten Tabs)</div>
+          <div>
+            <span class="total-chaos" id="grandChaos">0 c</span>
+            <span class="total-div" id="grandDiv">0,0 div</span>
+          </div>
+        </div>
+      </div>
+      <div class="list" id="list"></div>
+      <div class="footer">
+        <span id="countInfo">Top 0 Items</span>
+        <span id="posInfo">Position gemerkt</span>
+      </div>
+    </div>
+
+    <script>
+      const api = window.exileLensDesktop;
+      document.getElementById('closeBtn').onclick = () => api.closeSummary();
+
+      function fmtChaos(v) {
+        return Math.round(v).toLocaleString('de-DE') + ' c';
+      }
+
+      function render(state) {
+        const divRate = Math.max(1, state.priceCache?.divineToChaos || 1);
+        const league = state.priceCache?.league || 'PoE2';
+        document.getElementById('meta').textContent = `${league} · Hotkey ${state.config.hotkey} · Verschiebbar`;
+        document.getElementById('posInfo').textContent =
+          `Pos ${state.config.summaryPosition.x}, ${state.config.summaryPosition.y} · Gespeichert`;
+
+        const agg = new Map();
+        let grandTotal = 0;
+        for (const tab of Object.values(state.tabsCache || {})) {
+          for (const item of tab.items || []) {
+            const tot = item.unitChaosValue * item.quantity;
+            grandTotal += tot;
+            const key = item.name.toLowerCase();
+            if (agg.has(key)) {
+              const cur = agg.get(key);
+              cur.quantity += item.quantity;
+              cur.totalChaos += tot;
+            } else {
+              agg.set(key, {
+                name: item.name,
+                quantity: item.quantity,
+                unitChaos: item.unitChaosValue,
+                totalChaos: tot,
+                iconUrl: item.iconUrl,
+                tabLabel: tab.label,
+              });
+            }
+          }
+        }
+
+        const top20 = Array.from(agg.values())
+          .sort((a, b) => b.totalChaos - a.totalChaos)
+          .slice(0, 20);
+
+        document.getElementById('grandChaos').textContent = fmtChaos(grandTotal);
+        document.getElementById('grandDiv').textContent =
+          '≈ ' + (grandTotal / divRate).toFixed(2).replace('.', ',') + ' div';
+        document.getElementById('countInfo').textContent = `Top ${top20.length} von ${agg.size} Items`;
+
+        const listEl = document.getElementById('list');
+        listEl.textContent = '';
+
+        if (top20.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'empty';
+          empty.textContent =
+            'Noch keine Items aus PoE2 erfasst. Öffne einen Special Tab im Spiel oder starte einen Scan.';
+          listEl.appendChild(empty);
+          return;
+        }
+
+        top20.forEach((item, idx) => {
+          const row = document.createElement('div');
+          row.className = 'row';
+
+          const left = document.createElement('div');
+          left.className = 'left';
+
+          const rank = document.createElement('span');
+          rank.className = 'rank';
+          rank.textContent = idx + 1 + '.';
+          left.appendChild(rank);
+
+          if (item.iconUrl) {
+            const img = document.createElement('img');
+            img.className = 'icon';
+            img.src = item.iconUrl;
+            img.alt = item.name;
+            img.referrerPolicy = 'no-referrer';
+            left.appendChild(img);
+          }
+
+          const info = document.createElement('div');
+          const nameEl = document.createElement('div');
+          nameEl.className = 'name';
+          nameEl.textContent = item.name;
+          const subEl = document.createElement('div');
+          subEl.className = 'sub';
+          subEl.textContent = `${item.quantity}× · ${fmtChaos(item.unitChaos)} / Stk · ${item.tabLabel}`;
+          info.appendChild(nameEl);
+          info.appendChild(subEl);
+          left.appendChild(info);
+
+          const val = document.createElement('div');
+          val.className = 'val';
+          val.textContent = fmtChaos(item.totalChaos);
+
+          row.appendChild(left);
+          row.appendChild(val);
+          listEl.appendChild(row);
+        });
+      }
+
+      api.onState(render);
+      api.getState().then(render);
+    </script>
+  </body>
+</html>

@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <title>ExileLens — PoE2 Desktop Steuerung</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        background: #0c0d10;
+        color: #e8e6e1;
+        font-family: system-ui, -apple-system, sans-serif;
+        padding: 20px;
+      }
+      .top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding-bottom: 14px;
+        border-bottom: 1px solid #222632;
+        gap: 16px;
+      }
+      h1 { font-size: 18px; color: #f5e6c4; }
+      .sub { font-size: 12px; color: #8e94a6; margin-top: 3px; }
+      .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+      button {
+        padding: 8px 14px;
+        font-size: 12px;
+        font-weight: 600;
+        border-radius: 6px;
+        border: 1px solid #2f3647;
+        background: #171a23;
+        color: #f2ede2;
+        cursor: pointer;
+      }
+      button:hover { border-color: #c89b3c; }
+      button.primary { background: #c89b3c; color: #0e0f12; border-color: #c89b3c; }
+      button.primary:hover { background: #dcae4d; }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 10px;
+        margin-top: 18px;
+      }
+      .card {
+        background: #13151c;
+        border: 1px solid #222632;
+        border-radius: 6px;
+        padding: 12px;
+        cursor: pointer;
+      }
+      .card.active { border-color: #c89b3c; background: #191713; }
+      .card-title { font-size: 12px; color: #d8d5ce; font-weight: 600; }
+      .card-val { font-family: Consolas, monospace; font-size: 15px; color: #e5c07b; font-weight: 700; margin-top: 6px; }
+      .card-meta { font-size: 11px; color: #7a8094; margin-top: 2px; font-family: Consolas, monospace; }
+      .panel {
+        margin-top: 18px;
+        background: #13151c;
+        border: 1px solid #222632;
+        border-radius: 6px;
+        padding: 14px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+      .mono { font-family: Consolas, monospace; font-size: 12px; color: #a6acbc; }
+    </style>
+  </head>
+  <body>
+    <div class="top">
+      <div>
+        <h1>ExileLens · Windows Desktop Overlay</h1>
+        <div class="sub" id="leagueLine">Verbinde mit poe.ninja...</div>
+      </div>
+      <div class="actions">
+        <button class="primary" id="roiBtn">Erfassungsbereich auf Bildschirm wählen</button>
+        <button id="scanBtn">Bereich jetzt scannen</button>
+        <button id="summaryBtn">Top-20 Summary (F9)</button>
+        <button id="refreshBtn">Preise aktualisieren</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div>
+        <div style="font-size:13px;font-weight:600;color:#f2ede2;">Globaler Summary-Hotkey (funktioniert direkt in PoE2)</div>
+        <div class="mono" id="roiInfo" style="margin-top:4px;">ROI: -</div>
+      </div>
+      <div class="actions">
+        <span class="mono" id="hotkeyDisplay" style="padding:7px 12px;background:#0c0d10;border:1px solid #c89b3c;border-radius:4px;color:#f5dfa8;">F9</span>
+        <button id="recordHotkeyBtn">Hotkey ändern</button>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#d8d5ce;margin-left:8px;">
+          <input type="checkbox" id="autoScanCheck" checked />
+          Auto-Scan bei Tab-Wechsel
+        </label>
+      </div>
+    </div>
+
+    <div class="grid" id="tabsGrid"></div>
+
+    <script>
+      const api = window.exileLensDesktop;
+      let recording = false;
+
+      document.getElementById('roiBtn').onclick = () => api.openRoiSelector();
+      document.getElementById('scanBtn').onclick = () => api.triggerScan();
+      document.getElementById('summaryBtn').onclick = () => api.toggleSummary();
+      document.getElementById('refreshBtn').onclick = () => api.refreshPrices();
+      document.getElementById('autoScanCheck').onchange = (e) => api.toggleAutoScan(e.target.checked);
+
+      const recBtn = document.getElementById('recordHotkeyBtn');
+      recBtn.onclick = () => {
+        recording = !recording;
+        recBtn.textContent = recording ? 'Taste jetzt drücken...' : 'Hotkey ändern';
+      };
+
+      window.addEventListener('keydown', async (e) => {
+        if (!recording) return;
+        e.preventDefault();
+        if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
+        const parts = [];
+        if (e.ctrlKey) parts.push('Control');
+        if (e.altKey) parts.push('Alt');
+        if (e.shiftKey) parts.push('Shift');
+        const keyName = e.key.length === 1 ? e.key.toUpperCase() : e.key;
+        parts.push(keyName);
+        const accel = parts.join('+');
+        await api.setHotkey(accel);
+        recording = false;
+        recBtn.textContent = 'Hotkey ändern';
+      });
+
+      function render(state) {
+        const p = state.priceCache || {};
+        const count = Object.keys(p.prices || {}).length;
+        document.getElementById('leagueLine').textContent =
+          `Liga: ${p.league || '-'} · 1 Divine = ${Math.round(p.divineToChaos || 0)} c · ${count} poe.ninja Items` +
+          (p.offlineFallback ? ' · Offline-Cache aktiv' : '');
+
+        document.getElementById('hotkeyDisplay').textContent = state.config.hotkey;
+        document.getElementById('summaryBtn').textContent = `Top-20 Summary (${state.config.hotkey})`;
+        document.getElementById('autoScanCheck').checked = Boolean(state.config.autoScanOnChange);
+        const r = state.config.roi;
+        document.getElementById('roiInfo').textContent =
+          `Erfassungsbereich: X ${r.x}px · Y ${r.y}px · ${r.width} × ${r.height}px` +
+          (state.isScanning ? ' · Analysiere PoE2...' : '');
+
+        const grid = document.getElementById('tabsGrid');
+        grid.textContent = '';
+        for (const def of state.specialTabs || []) {
+          const tab = state.tabsCache[def.id] || { totalChaosValue: 0, itemCount: 0 };
+          const card = document.createElement('div');
+          card.className = 'card' + (state.activeTabId === def.id ? ' active' : '');
+          card.onclick = () => api.selectTab(def.id);
+
+          const title = document.createElement('div');
+          title.className = 'card-title';
+          title.textContent = def.label;
+
+          const val = document.createElement('div');
+          val.className = 'card-val';
+          val.textContent = Math.round(tab.totalChaosValue || 0).toLocaleString('de-DE') + ' c';
+
+          const meta = document.createElement('div');
+          meta.className = 'card-meta';
+          meta.textContent = `${tab.itemCount || 0} Items · ${tab.lastScannedAt ? 'Gespeichert' : 'Noch leer'}`;
+
+          card.appendChild(title);
+          card.appendChild(val);
+          card.appendChild(meta);
+          grid.appendChild(card);
+        }
+      }
+
+      api.onState(render);
+      api.getState().then(render);
+    </script>
+  </body>
+</html>

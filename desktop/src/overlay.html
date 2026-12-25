@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <title>ExileLens Transparent Game Overlay</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body {
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        background: transparent;
+        pointer-events: none;
+        user-select: none;
+        font-family: "JetBrains Mono", Consolas, monospace;
+      }
+      #roi-outline {
+        position: fixed;
+        border: 1px dashed rgba(200, 155, 60, 0.35);
+        border-radius: 3px;
+        pointer-events: none;
+      }
+      .item-price-slot {
+        position: fixed;
+        pointer-events: none;
+        display: flex;
+        align-items: flex-end;
+        justify-content: center;
+      }
+      .chaos-tag {
+        width: 100%;
+        text-align: center;
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1.15;
+        padding: 1px 3px;
+        border-radius: 2px;
+        color: #f4f1e8;
+        background: linear-gradient(to top, rgba(6, 7, 10, 0.96), rgba(6, 7, 10, 0.78));
+        text-shadow: 0 1px 2px #000;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .chaos-tag.high {
+        color: #f5d68e;
+        border-bottom: 1px solid rgba(200, 155, 60, 0.75);
+      }
+      video { display: none; }
+    </style>
+  </head>
+  <body>
+    <div id="roi-outline"></div>
+    <div id="slots"></div>
+    <video id="cap-video" autoplay muted playsinline></video>
+
+    <script>
+      const api = window.exileLensDesktop;
+      const roiEl = document.getElementById('roi-outline');
+      const slotsEl = document.getElementById('slots');
+      const videoEl = document.getElementById('cap-video');
+
+      let currentState = null;
+      let streamReady = false;
+      let prevSignature = null;
+
+      function formatChaosCompact(v) {
+        if (!Number.isFinite(v) || v <= 0) return '0c';
+        if (v < 1) return v.toFixed(1) + 'c';
+        if (v < 10) return Number(v.toFixed(1)) + 'c';
+        if (v < 1000) return Math.round(v) + 'c';
+        return (v / 1000).toFixed(1) + 'k c';
+      }
+
+      function renderOverlay() {
+        if (!currentState) return;
+        const roi = currentState.config.roi;
+        roiEl.style.left = roi.x + 'px';
+        roiEl.style.top = roi.y + 'px';
+        roiEl.style.width = roi.width + 'px';
+        roiEl.style.height = roi.height + 'px';
+
+        const tab = currentState.tabsCache[currentState.activeTabId];
+        const divineRate = currentState.priceCache?.divineToChaos || 100;
+        slotsEl.textContent = '';
+
+        if (!tab || !Array.isArray(tab.items)) return;
+        for (const item of tab.items) {
+          const box = document.createElement('div');
+          box.className = 'item-price-slot';
+          box.style.left = item.screenX + 'px';
+          box.style.top = item.screenY + 'px';
+          box.style.width = item.screenW + 'px';
+          box.style.height = item.screenH + 'px';
+
+          const label = document.createElement('span');
+          label.className = 'chaos-tag' + (item.totalChaosValue >= divineRate ? ' high' : '');
+          label.textContent = formatChaosCompact(item.totalChaosValue);
+          box.appendChild(label);
+          slotsEl.appendChild(box);
+        }
+      }
+
+      async function initDesktopCapture() {
+        try {
+          const sourceId = await api.getScreenSourceId();
+          if (!sourceId) return;
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: {
+              mandatory: {
+                chromeMediaSource: 'desktop',
+                chromeMediaSourceId: sourceId,
+              },
+            },
+          });
+          videoEl.srcObject = stream;
+          await videoEl.play();
+          streamReady = true;
+        } catch (err) {
+          console.error('Desktop capture init failed:', err);
+        }
+      }
+
+      function captureRoiBase64() {
+        if (!streamReady || !currentState || videoEl.videoWidth === 0) return null;
+        const roi = currentState.config.roi;
+        const scaleX = videoEl.videoWidth / window.screen.width;
+        const scaleY = videoEl.videoHeight / window.screen.height;
+
+        const sx = Math.max(0, Math.round(roi.x * scaleX));
+        const sy = Math.max(0, Math.round(roi.y * scaleY));
+        const sw = Math.max(32, Math.round(roi.width * scaleX));
+        const sh = Math.max(32, Math.round(roi.height * scaleY));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.min(1280, sw);
+        canvas.height = Math.max(32, Math.round((canvas.width / sw) * sh));
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/png');
+      }
+
+      async function scanNow() {
+        const img = captureRoiBase64();
+        if (img) {
+          await api.scanRoiImage(img);
+        }
+      }
+
+      // Automatic tab-open / frame-change detector inside the user's ROI
+      setInterval(async () => {
+        if (!streamReady || !currentState || currentState.isScanning) return;
+        if (!currentState.config.autoScanOnChange) return;
+        if (videoEl.videoWidth === 0) return;
+
+        const roi = currentState.config.roi;
+        const scaleX = videoEl.videoWidth / window.screen.width;
+        const scaleY = videoEl.videoHeight / window.screen.height;
+        const sample = document.createElement('canvas');
+        sample.width = 24;
+        sample.height = 24;
+        const ctx = sample.getContext('2d');
+        ctx.drawImage(
+          videoEl,
+          roi.x * scaleX,
+          roi.y * scaleY,
+          roi.width * scaleX,
+          roi.height * scaleY,
+          0,
+          0,
+          24,
+          24
+        );
+        const px = ctx.getImageData(0, 0, 24, 24).data;
+        const sig = [];
+        for (let i = 0; i < px.length; i += 16) {
+          sig.push(Math.round((px[i] + px[i + 1] + px[i + 2]) / 3));
+        }
+        if (prevSignature) {
+          let diff = 0;
+          for (let i = 0; i < sig.length; i++) diff += Math.abs(sig[i] - prevSignature[i]);
+          if (diff / sig.length > 16) {
+            prevSignature = sig;
+            await scanNow();
+          }
+        } else {
+          prevSignature = sig;
+        }
+      }, 2000);
+
+      api.onState((state) => {
+        currentState = state;
+        renderOverlay();
+      });
+
+      api.onTriggerScan(() => scanNow());
+
+      api.getState().then((s) => {
+        currentState = s;
+        renderOverlay();
+        initDesktopCapture();
+      });
+    </script>
+  </body>
+</html>

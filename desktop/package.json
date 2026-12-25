@@ -1,0 +1,32 @@
+{
+  "name": "exilelens-poe2-overlay",
+  "version": "1.0.0",
+  "description": "Path of Exile 2 Transparent Always-on-Top Click-Through Desktop Overlay mit poe.ninja Live-Preisen, ROI-Auswahl, Special-Tab Auto-Speicher und verschiebbarem Top-20 Summary.",
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win portable"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.exilelens.poe2overlay",
+    "productName": "ExileLens PoE2 Overlay",
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "files": [
+      "src/**/*",
+      "config.default.json",
+      "package.json"
+    ]
+  }
+}

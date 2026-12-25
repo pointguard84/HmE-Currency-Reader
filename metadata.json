@@ -1,0 +1,6 @@
+{
+  "name": "ExileLens — PoE2 Overlay & Stash Scanner",
+  "description": "Path of Exile 2 Overlay zur präzisen Item- und Stückzahl-Erkennung mit poe.ninja Live-Preisen in Chaos, frei wählbarem Erfassungsbereich, Special-Tab-Auto-Speicher und verschiebbarem Top-20 Summary.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
