@@ -16,41 +16,41 @@
       }
       #roi-outline {
         position: fixed;
-        border: 1px dashed rgba(200, 155, 60, 0.34);
+        border: 1px dashed rgba(200, 155, 60, 0.28);
         border-radius: 2px;
         pointer-events: none;
+        display: none;
       }
-      .item-price-slot {
+      .price-tag {
         position: fixed;
         pointer-events: none;
         display: flex;
-        align-items: flex-end;
+        align-items: center;
         justify-content: center;
-      }
-      .chaos-tag {
-        width: 100%;
+        height: 15px;
         text-align: center;
         font-size: 10.5px;
         font-weight: 700;
         font-variant-numeric: tabular-nums;
-        line-height: 1.15;
-        padding: 1px 2px;
+        line-height: 15px;
+        padding: 0 2px;
         border-radius: 2px;
         color: #f3efe6;
-        background: linear-gradient(to top, rgba(7, 8, 11, 0.96) 0%, rgba(7, 8, 11, 0.82) 78%, rgba(7, 8, 11, 0.2) 100%);
+        background: linear-gradient(to top, rgba(7, 8, 11, 0.96) 0%, rgba(7, 8, 11, 0.84) 82%, rgba(7, 8, 11, 0.25) 100%);
         text-shadow: 0 1px 2px #000;
         white-space: nowrap;
         overflow: hidden;
       }
-      .chaos-tag.quad {
+      .price-tag.quad {
+        height: 12px;
         font-size: 8.5px;
-        line-height: 1.05;
+        line-height: 12px;
         padding: 0 1px;
         letter-spacing: -0.03em;
       }
-      .chaos-tag.high {
+      .price-tag.high {
         color: #f2cf7e;
-        border-bottom: 1px solid rgba(200, 155, 60, 0.88);
+        border-bottom: 1px solid rgba(200, 155, 60, 0.9);
       }
     </style>
   </head>
@@ -58,6 +58,7 @@
     <div id="roi-outline"></div>
     <div id="slots"></div>
 
+    <script src="./visionCore.cjs"></script>
     <script src="./poe2Vision.js"></script>
     <script>
       const api = window.exileLensDesktop;
@@ -66,6 +67,7 @@
       const slotsEl = document.getElementById('slots');
 
       let currentState = null;
+      let lastRenderKey = '';
       let iconsPrewarmedKey = '';
 
       function formatStackPrice(chaosVal, divineRate, isQuad) {
@@ -81,41 +83,75 @@
         return isQuad ? '<.01d' : '<0.01d';
       }
 
+      function buildRenderKey(state) {
+        const roi = state.config?.roi;
+        const tab = state.tabsCache?.[state.activeTabId];
+        const items = Array.isArray(tab?.items) ? tab.items : [];
+        const divRate = Math.max(1, state.priceCache?.divineToChaos || 1);
+        const visible = state.overlayVisible !== false && state.stashOpen !== false;
+        if (!visible) return 'HIDDEN';
+        const roiPart = roi ? `${roi.x},${roi.y},${roi.width},${roi.height}` : 'none';
+        const itemPart = items
+          .map((i) => `${i.screenX}:${i.screenBottomY || (i.screenY + i.screenH)}:${i.screenW}:${i.totalChaosValue}`)
+          .join('|');
+        return `${state.activeTabId}|${divRate}|${roiPart}|${itemPart}`;
+      }
+
       function renderOverlay() {
         if (!currentState) return;
+        const key = buildRenderKey(currentState);
+        // Memoized render: NEVER clear or rebuild DOM unless visibility, tab, ROI, or prices changed!
+        if (key === lastRenderKey) return;
+        lastRenderKey = key;
+
+        if (key === 'HIDDEN') {
+          roiEl.style.display = 'none';
+          slotsEl.textContent = '';
+          return;
+        }
+
         const roi = currentState.config?.roi;
         if (roi) {
+          roiEl.style.display = 'block';
           roiEl.style.left = roi.x + 'px';
           roiEl.style.top = roi.y + 'px';
           roiEl.style.width = roi.width + 'px';
           roiEl.style.height = roi.height + 'px';
+        } else {
+          roiEl.style.display = 'none';
         }
 
         const tab = currentState.tabsCache?.[currentState.activeTabId];
         const divineRate = Math.max(1, currentState.priceCache?.divineToChaos || 1);
-        slotsEl.textContent = '';
+        const frag = document.createDocumentFragment();
 
-        if (!tab || !Array.isArray(tab.items)) return;
-        for (const item of tab.items) {
-          const box = document.createElement('div');
-          box.className = 'item-price-slot';
-          box.style.left = item.screenX + 'px';
-          box.style.top = item.screenY + 'px';
-          box.style.width = item.screenW + 'px';
-          box.style.height = item.screenH + 'px';
+        if (tab && Array.isArray(tab.items)) {
+          for (const item of tab.items) {
+            const isQuad = Boolean(item.isSmallQuad || item.screenW < 42);
+            const tagH = isQuad ? 12 : 15;
+            // Anchor every tag strictly on the row-aligned bottom edge (screenBottomY) so every row forms ONE straight line
+            const bottomY = Number.isFinite(item.screenBottomY)
+              ? item.screenBottomY
+              : item.screenY + item.screenH;
+            const isOverDiv = (item.totalChaosValue || 0) >= divineRate;
 
-          const isQuad = Boolean(item.isSmallQuad || item.screenW < 42);
-          const isOverDiv = (item.totalChaosValue || 0) >= divineRate;
-          const label = document.createElement('span');
-          label.className = 'chaos-tag' + (isQuad ? ' quad' : '') + (isOverDiv ? ' high' : '');
-          label.textContent = formatStackPrice(item.totalChaosValue, divineRate, isQuad);
-          box.appendChild(label);
-          slotsEl.appendChild(box);
+            const label = document.createElement('div');
+            label.className = 'price-tag' + (isQuad ? ' quad' : '') + (isOverDiv ? ' high' : '');
+            label.style.left = item.screenX + 'px';
+            label.style.top = (bottomY - tagH) + 'px';
+            label.style.width = item.screenW + 'px';
+            label.textContent = formatStackPrice(item.totalChaosValue, divineRate, isQuad);
+            frag.appendChild(label);
+          }
         }
+
+        slotsEl.textContent = '';
+        slotsEl.appendChild(frag);
       }
 
       window.__renderExileLensPreview = (state) => {
         currentState = state;
+        lastRenderKey = '';
         renderOverlay();
       };
 

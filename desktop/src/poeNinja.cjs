@@ -1,6 +1,6 @@
 'use strict';
 
-const POE_NINJA_USER_AGENT = 'ExileLens-PoE2-Desktop/2.0 (+https://poe.ninja/poe2)';
+const POE_NINJA_USER_AGENT = 'ExileLens-PoE2-Desktop/2.2 (+https://poe.ninja/poe2)';
 const TRUSTED_ICON_HOSTS = new Set(['assets.poe.ninja', 'web.poecdn.com', 'poe.ninja']);
 const ALLOWED_LEAGUE_RE = /^[a-zA-Z0-9 _'-]{1,64}$/;
 const ALLOWED_CATEGORY_RE = /^[a-zA-Z0-9_-]{2,48}$/;
@@ -12,7 +12,7 @@ const ALLOWED_CATEGORY_RE = /^[a-zA-Z0-9_-]{2,48}$/;
  */
 const SPECIAL_TABS = [
   { id: 'currency', label: 'Currency Tab', shortLabel: 'Currency', subTabs: ['Standard'] },
-  { id: 'fragments', label: 'Fragments Tab', shortLabel: 'Fragments', subTabs: ['Fragments', 'Pinnacle'] },
+  { id: 'fragments', label: 'Fragments Tab', shortLabel: 'Fragments', subTabs: ['Fragments', 'Tablets', 'Pinnacle'] },
   { id: 'augments', label: 'Augments Tab', shortLabel: 'Augments', subTabs: ['Runes', 'Soul Cores', 'Idols'] },
   { id: 'gems', label: 'Gems Tab', shortLabel: 'Gems', subTabs: ['Uncut Gems', 'Lineage Gems'] },
   { id: 'breach', label: 'Breach Tab', shortLabel: 'Breach', subTabs: ['Catalysts & Splinters'] },
@@ -66,11 +66,12 @@ const FUTURE_LEAGUE_EXCHANGE_PROBES = [
   'Charms',
 ];
 
-/** Active poe.ninja PoE2 Stash Item overview categories (Flasks, Charms, Jewels) */
+/** Active poe.ninja PoE2 Stash Item overview categories (Flasks, Charms, Jewels, Tablets) */
 const STASH_ITEM_CATEGORIES = [
   { type: 'UniqueFlasks', tabId: 'flask', subTab: 'Unique Flasks', aspect: 'tall' },
   { type: 'UniqueCharms', tabId: 'flask', subTab: 'Charms', aspect: 'square' },
   { type: 'UniqueJewels', tabId: 'stash', subTab: 'Unique Jewels', aspect: 'square' },
+  { type: 'UniqueTablets', tabId: 'fragments', subTab: 'Tablets', aspect: 'square' },
 ];
 
 function normalizeKey(name) {
@@ -97,7 +98,10 @@ function mapCategoryToTabId(category, itemName = '') {
   const n = String(itemName || '').toLowerCase();
 
   if (c === 'currency') return { tabId: 'currency', subTab: 'Standard' };
-  if (c === 'fragments' || c === 'tablets' || c === 'precursortablets' || c === 'waystones') {
+  if (c === 'uniquetablets' || c === 'tablets' || c === 'precursortablets') {
+    return { tabId: 'fragments', subTab: 'Tablets' };
+  }
+  if (c === 'fragments' || c === 'waystones') {
     return { tabId: 'fragments', subTab: c === 'fragments' ? 'Fragments' : category };
   }
   if (c === 'runes') return { tabId: 'augments', subTab: 'Runes' };
@@ -120,6 +124,7 @@ function mapCategoryToTabId(category, itemName = '') {
   // Fallback heuristics for dynamically discovered future-league items
   if (n.includes('flask')) return { tabId: 'flask', subTab: 'Unique Flasks' };
   if (n.includes('charm')) return { tabId: 'flask', subTab: 'Charms' };
+  if (n.includes('tablet')) return { tabId: 'fragments', subTab: 'Tablets' };
   if (n.includes('essence')) return { tabId: 'essence', subTab: 'Essences' };
   if (n.includes('catalyst') || n.includes('breach')) return { tabId: 'breach', subTab: 'Catalysts & Splinters' };
   if (n.includes('omen')) return { tabId: 'ritual', subTab: 'Omens & Audience' };
@@ -364,6 +369,27 @@ async function fetchPoeNinjaSnapshot(leagueOverride = null, options = {}) {
   };
 }
 
+function computePriceSnapshotHash(snap) {
+  if (!snap || typeof snap !== 'object') return '';
+  const prices = snap.prices && typeof snap.prices === 'object' ? snap.prices : {};
+  const keys = Object.keys(prices).sort();
+  const parts = [String(snap.league || ''), String(snap.divineToChaos || 1)];
+  for (const k of keys) {
+    const e = prices[k];
+    parts.push(`${k}:${e?.chaosValue ?? 0}:${e?.divineValue ?? 0}`);
+  }
+  // Fast FNV-1a 64-bit-like dual 32-bit digest (zero crypto dependency, works everywhere)
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const str = parts.join('|');
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193);
+    h2 = Math.imul(h2 ^ ch, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}:${keys.length}`;
+}
+
 module.exports = {
   SPECIAL_TABS,
   CORE_EXCHANGE_CATEGORIES,
@@ -376,4 +402,5 @@ module.exports = {
   parseOverview,
   parseStashItemOverview,
   fetchPoeNinjaSnapshot,
+  computePriceSnapshotHash,
 };

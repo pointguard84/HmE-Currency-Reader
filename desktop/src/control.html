@@ -396,6 +396,7 @@
       }
       .update-status.ok { color: #54c481; }
       .update-status.avail { color: #e8c67d; }
+      .update-status.wait { color: #d8b56b; }
       .update-status.err { color: #e2868e; }
     </style>
   </head>
@@ -439,8 +440,8 @@
       </section>
 
       <div class="status-line" id="statusBar">
-        <span id="statusText">Initialisiere lokalen PoE2 Scanner...</span>
-        <span class="mono" id="versionTag">v2.1.0 · 100% Lokal</span>
+        <span id="statusText">Standby — Overlay erscheint automatisch bei geöffnetem Stash.</span>
+        <span class="mono" id="versionTag">v2.2.0 · 100% Lokal</span>
       </div>
 
       <section class="workspace">
@@ -625,7 +626,7 @@
           `Liga: ${p.league || 'Lädt...'} · ${catCount} Kategorien aktiv · Preise in Divine · Stündlicher Sync` +
           (p.offlineFallback ? ' · Offline-Cache aktiv' : '');
         document.getElementById('versionTag').textContent =
-          `v${state.appVersion || '2.1.0'} · 100% Lokal`;
+          `v${state.appVersion || '2.2.0'} · 100% Lokal`;
 
         document.getElementById('kpiTotalDiv').textContent = fmtDiv(sum.grandTotalDivine || 0);
         document.getElementById('kpiTotalTabs').textContent =
@@ -640,8 +641,11 @@
 
         const r = state.config?.roi || { x: 0, y: 0, width: 0, height: 0 };
         document.getElementById('kpiRoiSize').textContent = `${r.width} × ${r.height} px`;
-        document.getElementById('kpiRoiPos').textContent =
-          `X ${r.x} · Y ${r.y}` + (state.isScanning ? ' · Scanne...' : ' · Normal & Quad 24×24');
+        document.getElementById('kpiRoiPos').textContent = state.isScanning
+          ? `X ${r.x} · Y ${r.y} · Scanne...`
+          : state.stashOpen
+            ? `X ${r.x} · Y ${r.y} · Stash aktiv (Overlay sichtbar)`
+            : `X ${r.x} · Y ${r.y} · Standby (Stash zu · 1 Hz Check)`;
 
         const statusBar = document.getElementById('statusBar');
         statusBar.className = 'status-line' + (state.lastError ? ' error' : '');
@@ -672,9 +676,11 @@
             ? 'avail'
             : uState.status === 'up-to-date'
               ? 'ok'
-              : uState.status === 'error'
-                ? 'err'
-                : '');
+              : uState.status === 'private-wait'
+                ? 'wait'
+                : uState.status === 'error'
+                  ? 'err'
+                  : '');
         const installBtn = document.getElementById('installUpdateBtn');
         installBtn.style.display = uState.hasUpdate ? 'inline-block' : 'none';
         installBtn.disabled = uState.status === 'updating';

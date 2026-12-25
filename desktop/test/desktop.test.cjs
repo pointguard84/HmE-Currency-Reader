@@ -470,3 +470,126 @@ test('summary: computes exact unitDivine alongside totalDivine for Divine-only U
   assert.equal(result.overOneDivItems[0].unitDivine, 0.1);
   assert.equal(result.overOneDivItems[0].totalDivine, 2);
 });
+
+// =========================================================================
+// 5. v2.2.0 Upgrades: Row Baseline Alignment, 1 Hz Stash-Open Detection,
+//    Pass-2 Special Tabs, Real PoE2 Screenshot & Private-Repo Updater
+// =========================================================================
+test('visionCore: alignSlotRowBaselines snaps all items in a row onto ONE exact horizontal bottomY line', () => {
+  const slots = [
+    { x: 20, y: 30, w: 68, h: 66, shape: 'square' },  // bottom 96
+    { x: 100, y: 32, w: 68, h: 68, shape: 'square' }, // bottom 100
+    { x: 180, y: 29, w: 68, h: 71, shape: 'square' }, // bottom 100
+    { x: 260, y: 31, w: 68, h: 72, shape: 'square' }, // bottom 103
+    // Second row
+    { x: 20, y: 120, w: 68, h: 67, shape: 'square' },  // bottom 187
+    { x: 100, y: 122, w: 68, h: 69, shape: 'square' }, // bottom 191
+    { x: 180, y: 121, w: 68, h: 70, shape: 'square' }, // bottom 191
+  ];
+  visionCore.alignSlotRowBaselines(slots, 68);
+  // All 4 slots in row 0 share the exact same bottomY!
+  assert.equal(slots[0].bottomY, slots[1].bottomY);
+  assert.equal(slots[1].bottomY, slots[2].bottomY);
+  assert.equal(slots[2].bottomY, slots[3].bottomY);
+  assert.equal(slots[0].bottomY, 100);
+  // All 3 slots in row 1 share the exact same bottomY!
+  assert.equal(slots[4].bottomY, slots[5].bottomY);
+  assert.equal(slots[5].bottomY, slots[6].bottomY);
+  assert.equal(slots[4].bottomY, 191);
+});
+
+test('visionCore: Pass 2 detects bright/chromatic items in non-blue dark-framed Special Tabs (Abyss/Essence/Ritual)', () => {
+  const w = 700;
+  const h = 700;
+  const rgba = createCanvasBuffer(w, h, [20, 22, 26, 255]); // Dark stone tab backing
+
+  // Paint 4 dark-obsidian framed slots (NOT blue!) with vivid Abyss/Essence/Ritual/Breach icons
+  paintSlot(rgba, w, h, 40, 40, 56, 56, [12, 14, 18], [95, 225, 130]);   // Abyss green
+  paintSlot(rgba, w, h, 120, 40, 56, 56, [12, 14, 18], [195, 90, 235]);  // Breach purple
+  paintSlot(rgba, w, h, 200, 40, 56, 56, [12, 14, 18], [235, 95, 95]);   // Ritual crimson
+  paintSlot(rgba, w, h, 280, 40, 56, 56, [12, 14, 18], [95, 195, 240]);  // Essence cyan
+
+  const det = visionCore.detectOccupiedSlotsFromRgba(rgba, w, h);
+  assert.equal(det.slots.length, 4);
+  assert.ok(det.slots.every((s) => s.bottomY === det.slots[0].bottomY));
+});
+
+test('visionCore: detects PoE2 stash open vs closed from 320x180 thumbnail (both RGBA and Windows BGRA)', () => {
+  const tw = 320;
+  const th = 180;
+  const roiNorm = { x: 0.02, y: 0.1, w: 0.35, h: 0.78 };
+
+  // 1) Open PoE2 Stash (dark stone + occupied navy slots) in RGBA
+  const openRgba = createCanvasBuffer(tw, th, [26, 28, 34, 255]);
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 5; col++) {
+      paintSlot(openRgba, tw, th, 12 + col * 18, 26 + row * 20, 14, 14, [14, 20, 52], [200, 170, 95]);
+    }
+  }
+  assert.equal(visionCore.detectStashOpenFromThumbnail(openRgba, tw, th, roiNorm, 'rgba').isOpen, true);
+
+  // Convert same image to Windows BGRA byte order
+  const openBgra = new Uint8ClampedArray(openRgba.length);
+  for (let i = 0; i < openRgba.length; i += 4) {
+    openBgra[i] = openRgba[i + 2];
+    openBgra[i + 1] = openRgba[i + 1];
+    openBgra[i + 2] = openRgba[i];
+    openBgra[i + 3] = 255;
+  }
+  assert.equal(visionCore.detectStashOpenFromThumbnail(openBgra, tw, th, roiNorm, 'bgra').isOpen, true);
+
+  // 2) Bright desktop / bright gameplay -> MUST be closed!
+  const brightDesktop = createCanvasBuffer(tw, th, [235, 238, 244, 255]);
+  assert.equal(visionCore.detectStashOpenFromThumbnail(brightDesktop, tw, th, roiNorm, 'bgra').isOpen, false);
+
+  // 3) Pure pitch-black loading screen -> MUST be closed!
+  const blackScreen = createCanvasBuffer(tw, th, [0, 0, 0, 255]);
+  assert.equal(visionCore.detectStashOpenFromThumbnail(blackScreen, tw, th, roiNorm, 'bgra').isOpen, false);
+});
+
+test('poeNinja: maps UniqueTablets to fragments/Tablets and hashes price changes deterministically', () => {
+  assert.deepEqual(poeNinja.mapCategoryToTabId('UniqueTablets'), { tabId: 'fragments', subTab: 'Tablets' });
+  const snapA = {
+    league: 'Conquerors of Wraeclast',
+    divineToChaos: 150,
+    prices: {
+      'divine orb': { chaosValue: 150, divineValue: 1 },
+      'exalted orb': { chaosValue: 5, divineValue: 0.0333 },
+    },
+  };
+  const snapSame = JSON.parse(JSON.stringify(snapA));
+  const snapChanged = JSON.parse(JSON.stringify(snapA));
+  snapChanged.prices['exalted orb'].chaosValue = 6;
+
+  assert.equal(poeNinja.computePriceSnapshotHash(snapA), poeNinja.computePriceSnapshotHash(snapSame));
+  assert.notEqual(poeNinja.computePriceSnapshotHash(snapA), poeNinja.computePriceSnapshotHash(snapChanged));
+});
+
+test('updater: handles private GitHub repo (HTTP 404/403) gracefully without error and parses SSH git URLs', async () => {
+  assert.deepEqual(updater.validateGitConfig('git@github.com:my-user/exilelens-poe2.git', 'main'), {
+    ok: true,
+    repo: 'my-user/exilelens-poe2',
+    branch: 'main',
+  });
+
+  const mock404 = async () => ({ status: 404, ok: false });
+  const exeRes = await updater.checkForPortableExeUpdate({
+    repo: 'my-user/private-exilelens',
+    currentVersion: '2.2.0',
+    fetchImpl: mock404,
+  });
+  assert.equal(exeRes.ok, true);
+  assert.equal(exeRes.hasUpdate, false);
+  assert.equal(exeRes.privateRepo, true);
+
+  const gitRes = await updater.checkForGitUpdate({
+    repo: 'my-user/private-exilelens',
+    branch: 'main',
+    isPackaged: false,
+    fetchImpl: mock404,
+  });
+  assert.equal(gitRes.ok, true);
+  assert.equal(gitRes.hasUpdate, false);
+  assert.equal(gitRes.privateRepo, true);
+});
+

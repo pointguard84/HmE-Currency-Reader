@@ -15,6 +15,7 @@ const ALLOWED_UPDATE_HOSTS = new Set([
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
 ]);
+const UPDATER_UA = 'ExileLens-PoE2-Desktop/2.2';
 
 /**
  * Strictly validates a GitHub "owner/repo" slug and branch name to prevent
@@ -23,6 +24,7 @@ const ALLOWED_UPDATE_HOSTS = new Set([
 function validateGitConfig(repoRaw, branchRaw = 'main') {
   const repo = String(repoRaw || '')
     .trim()
+    .replace(/^git@github\.com:/i, '')
     .replace(/^https?:\/\/github\.com\//i, '')
     .replace(/\.git$/i, '')
     .replace(/^\/+|\/+$/g, '');
@@ -43,6 +45,32 @@ function validateGitConfig(repoRaw, branchRaw = 'main') {
   return { ok: true, repo, branch };
 }
 
+/**
+ * Attempts to auto-detect a GitHub "owner/repo" slug from a local .git/config
+ * (checks appDir and its immediate parent directory).
+ */
+function detectGitHubRepoFromLocalGitConfig(appDir) {
+  if (!appDir) return '';
+  const candidates = [
+    path.join(appDir, '.git', 'config'),
+    path.join(path.dirname(appDir), '.git', 'config'),
+  ];
+  for (const cfgPath of candidates) {
+    try {
+      if (!fs.existsSync(cfgPath)) continue;
+      const content = fs.readFileSync(cfgPath, 'utf8');
+      const match = content.match(/url\s*=\s*(?:https?:\/\/github\.com\/|git@github\.com:)([^\s]+)/i);
+      if (match && match[1]) {
+        const valid = validateGitConfig(match[1], 'main');
+        if (valid.ok) return valid.repo;
+      }
+    } catch {
+      // ignore unreadable .git/config
+    }
+  }
+  return '';
+}
+
 function assertAllowedHttpsUrl(rawUrl) {
   const u = new URL(rawUrl);
   if (u.protocol !== 'https:' || !ALLOWED_UPDATE_HOSTS.has(u.hostname)) {
@@ -51,8 +79,20 @@ function assertAllowedHttpsUrl(rawUrl) {
   return u.toString();
 }
 
+function buildGitHubHeaders(accept = 'application/vnd.github+json') {
+  const headers = {
+    Accept: accept,
+    'User-Agent': UPDATER_UA,
+  };
+  const token = String(process.env.EXILELENS_GITHUB_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+  if (token && /^[a-zA-Z0-9_-]{12,256}$/.test(token)) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 /**
- * Compares two semantic version strings (e.g. "2.1.0" vs "v2.2.0").
+ * Compares two semantic version strings (e.g. "2.2.0" vs "v2.3.0").
  * Returns >0 if remote > local, 0 if equal, <0 if remote < local.
  */
 function compareVersions(localVer, remoteVer) {
@@ -78,7 +118,7 @@ function compareVersions(localVer, remoteVer) {
  */
 function isValidWindowsPeBuffer(buf, minBytes = 1024 * 1024) {
   if (!Buffer.isBuffer(buf) || buf.length < minBytes) return false;
-  return buf[0] === 0x4d && buf[1] === 0x5a; // 'M', 'Z'
+  return buf[0] === 0x4d && buf[1] === 0x5a;
 }
 
 function runExecFile(cmd, args, cwd, timeoutMs = 45000) {
@@ -110,8 +150,10 @@ async function getLocalGitHeadSha(appDir) {
 
 /**
  * Checks GitHub Releases for a newer Portable Windows .exe release (used when running as packaged .exe).
+ * Gracefully handles private repositories (HTTP 404/403) so auto-updates activate automatically
+ * as soon as the repository is switched to public.
  */
-async function checkForPortableExeUpdate({ repo, currentVersion = '2.1.0' }) {
+async function checkForPortableExeUpdate({ repo, currentVersion = '2.2.0', fetchImpl = fetch }) {
   const valid = validateGitConfig(repo, 'main');
   if (!valid.ok) {
     return { ok: false, hasUpdate: false, mode: 'portable-exe', error: valid.error };
@@ -124,22 +166,21 @@ async function checkForPortableExeUpdate({ repo, currentVersion = '2.1.0' }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
-    const res = await fetch(apiUrl, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'ExileLens-PoE2-Desktop/2.1',
-      },
+    const res = await fetchImpl(apiUrl, {
+      headers: buildGitHubHeaders('application/vnd.github+json'),
       signal: controller.signal,
     });
-    if (res.status === 404) {
+    if (res.status === 404 || res.status === 403) {
       return {
         ok: true,
         hasUpdate: false,
+        privateRepo: true,
         mode: 'portable-exe',
         repo: valid.repo,
         currentVersion,
         remoteVersion: currentVersion,
-        commitMessage: 'Noch kein GitHub Release mit Portable .exe veröffentlicht',
+        commitMessage:
+          'Repository privat oder noch kein Release — Auto-Updater aktiviert sich automatisch, sobald es auf Public steht.',
         checkedAt: new Date().toISOString(),
       };
     }
@@ -163,6 +204,7 @@ async function checkForPortableExeUpdate({ repo, currentVersion = '2.1.0' }) {
     return {
       ok: true,
       hasUpdate: Boolean(isNewer && downloadUrl),
+      privateRepo: false,
       mode: 'portable-exe',
       repo: valid.repo,
       currentVersion,
@@ -207,7 +249,7 @@ async function applyPortableExeUpdate({
 
   const safeUrl = assertAllowedHttpsUrl(downloadUrl);
   const res = await fetch(safeUrl, {
-    headers: { 'User-Agent': 'ExileLens-PoE2-Desktop/2.1' },
+    headers: buildGitHubHeaders('application/octet-stream'),
     redirect: 'follow',
   });
   if (!res.ok) {
@@ -225,7 +267,6 @@ async function applyPortableExeUpdate({
   fs.writeFileSync(stagingPath, exeBuf);
 
   const scriptPath = path.join(os.tmpdir(), `exilelens-update-${Date.now()}.cmd`);
-  // Escape double quotes just in case (paths come solely from OS environment, never user input)
   const qTarget = resolvedTarget.replace(/"/g, '');
   const qStage = stagingPath.replace(/"/g, '');
   const safePid = Number.isInteger(currentPid) && currentPid > 0 ? currentPid : 0;
@@ -269,12 +310,13 @@ async function checkForGitUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.1.0',
+  currentVersion = '2.2.0',
   appDir = null,
   isPackaged = false,
+  fetchImpl = fetch,
 }) {
   if (isPackaged) {
-    return checkForPortableExeUpdate({ repo, currentVersion });
+    return checkForPortableExeUpdate({ repo, currentVersion, fetchImpl });
   }
 
   const valid = validateGitConfig(repo, branch);
@@ -293,13 +335,24 @@ async function checkForGitUpdate({
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
   try {
-    const res = await fetch(apiUrl, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'ExileLens-PoE2-Desktop/2.1',
-      },
+    const res = await fetchImpl(apiUrl, {
+      headers: buildGitHubHeaders('application/vnd.github+json'),
       signal: controller.signal,
     });
+    if (res.status === 404 || res.status === 403) {
+      return {
+        ok: true,
+        hasUpdate: false,
+        privateRepo: true,
+        mode,
+        repo: valid.repo,
+        branch: valid.branch,
+        currentSha: effectiveLocalSha,
+        commitMessage:
+          'Repository aktuell noch privat — Auto-Updater aktiviert sich automatisch, sobald es auf Public steht.',
+        checkedAt: new Date().toISOString(),
+      };
+    }
     if (!res.ok) {
       throw new Error(`GitHub API HTTP ${res.status} (${valid.repo}@${valid.branch})`);
     }
@@ -317,6 +370,7 @@ async function checkForGitUpdate({
     return {
       ok: true,
       hasUpdate,
+      privateRepo: false,
       mode,
       repo: valid.repo,
       branch: valid.branch,
@@ -405,6 +459,7 @@ function parseZipEntries(buffer) {
 
 const UPDATABLE_FILES = new Set([
   'package.json',
+  'config.default.json',
   'START_EXILELENS.bat',
   'BUILD_EXE.bat',
   'README.md',
@@ -421,10 +476,6 @@ const UPDATABLE_FILES = new Set([
   'src/control.html',
 ]);
 
-/**
- * Safely maps a GitHub archive entry path (either "<repo>-<branch>/desktop/..." or "<repo>-<branch>/...")
- * onto a strictly allowlisted relative desktop file path.
- */
 function resolveUpdatableRelativePath(zipEntryName) {
   const norm = String(zipEntryName || '').replace(/\\/g, '/');
   if (norm.includes('..') || norm.startsWith('/')) return null;
@@ -436,10 +487,6 @@ function resolveUpdatableRelativePath(zipEntryName) {
   return rel;
 }
 
-/**
- * Applies the update either via safe `git pull --ff-only` (for Git clones)
- * or via HTTPS GitHub ZIP archive extraction (for standalone ZIP installs).
- */
 async function applyGitUpdate({ repo, branch = 'main', remoteSha = null, appDir }) {
   const valid = validateGitConfig(repo, branch);
   if (!valid.ok) throw new Error(valid.error);
@@ -467,7 +514,7 @@ async function applyGitUpdate({ repo, branch = 'main', remoteSha = null, appDir 
       `https://codeload.github.com/${valid.repo}/zip/refs/heads/${encodeURIComponent(valid.branch)}`
     );
     const res = await fetch(zipUrl, {
-      headers: { 'User-Agent': 'ExileLens-PoE2-Desktop/2.1' },
+      headers: buildGitHubHeaders('application/zip'),
       redirect: 'follow',
     });
     if (!res.ok) {
@@ -524,6 +571,7 @@ async function applyGitUpdate({ repo, branch = 'main', remoteSha = null, appDir 
 module.exports = {
   UPDATABLE_FILES,
   validateGitConfig,
+  detectGitHubRepoFromLocalGitConfig,
   assertAllowedHttpsUrl,
   compareVersions,
   isValidWindowsPeBuffer,

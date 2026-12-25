@@ -54,7 +54,7 @@ interface DownloadProgressState {
 
 const FALLBACK_TABS: DesktopTabMeta[] = [
   { id: 'currency', label: 'Currency Tab', shortLabel: 'Currency', subTabs: ['Standard'] },
-  { id: 'fragments', label: 'Fragments Tab', shortLabel: 'Fragments', subTabs: ['Fragments', 'Pinnacle'] },
+  { id: 'fragments', label: 'Fragments Tab', shortLabel: 'Fragments', subTabs: ['Fragments', 'Tablets', 'Pinnacle'] },
   { id: 'augments', label: 'Augments Tab', shortLabel: 'Augments', subTabs: ['Runes', 'Soul Cores', 'Idols'] },
   { id: 'gems', label: 'Gems Tab', shortLabel: 'Gems', subTabs: ['Uncut Gems', 'Lineage Gems'] },
   { id: 'breach', label: 'Breach Tab', shortLabel: 'Breach', subTabs: ['Catalysts & Splinters'] },
@@ -216,7 +216,7 @@ export default function App() {
   };
 
   const tabs = status?.tabs && status.tabs.length > 0 ? status.tabs : FALLBACK_TABS;
-  const appVersion = status?.appVersion || '2.1.0';
+  const appVersion = status?.appVersion || '2.2.0';
   const league = status?.league || (loading ? 'Lade Liga…' : 'Standard');
   const totalItems = status?.totalItems ?? 0;
   const exeReady = Boolean(status?.portableExeReady);
@@ -430,34 +430,34 @@ export default function App() {
         <section className="grid gap-4 md:grid-cols-4">
           <div className="rounded-xl border border-[#232836] bg-[#11141D] p-5">
             <Monitor className="h-5 w-5 text-[#E8C67D]" />
-            <h3 className="mt-3 text-sm font-semibold text-[#F2DFB4]">Divine-Preise auf Icons</h3>
+            <h3 className="mt-3 text-sm font-semibold text-[#F2DFB4]">Flackerfrei &amp; 1 Hz Auto-Hide</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-[#9DA4B4]">
-              Alle Stack-Preise immer in Divine direkt am unteren Rand jedes Item-Symbols — adaptiv
-              skaliert auch für kleine Quad-Tab-Icons.
+              Prüft 1× pro Sekunde sparsam, ob der Stash offen ist. Bei geschlossenem Tab wird das
+              Overlay ausgeblendet &amp; es läuft kein Scan.
             </p>
           </div>
           <div className="rounded-xl border border-[#232836] bg-[#11141D] p-5">
             <Grid2x2 className="h-5 w-5 text-[#E8C67D]" />
-            <h3 className="mt-3 text-sm font-semibold text-[#F2DFB4]">Quad-Tab &amp; 1×2 Flask</h3>
+            <h3 className="mt-3 text-sm font-semibold text-[#F2DFB4]">Auf einer Linie · Alle Tabs</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-[#9DA4B4]">
-              Erkennt neben allen Special Tabs auch Currency &amp; Items in Normal- (12×12) und
-              doppelt großen Quad-Tabs (24×24) sowie 1×2 Unique Flasks.
+              Alle Divine-Einblender liegen sauber auf einer geraden Linie an der Unterkante jedes
+              Items — für alle 11 Special Tabs, Normal &amp; Quad 24×24.
             </p>
           </div>
           <div className="rounded-xl border border-[#232836] bg-[#11141D] p-5">
             <Layers className="h-5 w-5 text-[#E8C67D]" />
             <h3 className="mt-3 text-sm font-semibold text-[#F2DFB4]">Summary ab 1 Divine</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-[#9DA4B4]">
-              Aggregiert alle gescannten Tabs &amp; Unter-Tabs und listet per Hotkey alle Items in
-              Divine auf, deren Gesamtwert mindestens 1 Divine Orb beträgt.
+              Speichert alle Tab-Werte dauerhaft lokal und aktualisiert nur bei echtem Scan oder
+              Preisänderung. Per Hotkey erscheinen alle Items ≥ 1 Divine.
             </p>
           </div>
           <div className="rounded-xl border border-[#232836] bg-[#11141D] p-5">
             <GitBranch className="h-5 w-5 text-[#E8C67D]" />
             <h3 className="mt-3 text-sm font-semibold text-[#F2DFB4]">Startup Auto-Updater</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-[#9DA4B4]">
-              Prüft sofort beim App-Start und alle 30 Min auf neue Releases oder Git-Pushes, lädt
-              sie herunter, installiert selbstständig und startet neu.
+              Prüft beim Start auf neue Releases oder Git-Pushes (wartet still bei privaten Repos
+              und aktiviert sich automatisch bei Public).
             </p>
           </div>
         </section>

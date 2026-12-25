@@ -45,10 +45,11 @@ const {
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
-const USER_AGENT = 'ExileLens-PoE2-Desktop-Portal/2.0 (+https://poe.ninja/poe2)';
+const USER_AGENT = 'ExileLens-PoE2-Desktop-Portal/2.2 (+https://poe.ninja/poe2)';
 
 const DESKTOP_APP_ALLOWLIST = [
   'package.json',
+  'config.default.json',
   'START_EXILELENS.bat',
   'BUILD_EXE.bat',
   'README.md',
@@ -70,6 +71,7 @@ const PREVIEW_FILE_ALLOWLIST = new Map<string, string>([
   ['summary.html', 'text/html; charset=utf-8'],
   ['overlay.html', 'text/html; charset=utf-8'],
   ['roi-selector.html', 'text/html; charset=utf-8'],
+  ['visionCore.cjs', 'application/javascript; charset=utf-8'],
   ['poe2Vision.js', 'application/javascript; charset=utf-8'],
 ]);
 
@@ -86,15 +88,6 @@ let cachedStatus: {
     totalItems: number;
     categoryCounts: Record<string, number>;
     tabCounts: Record<string, number>;
-    samplePrices: Array<{
-      name: string;
-      category: string;
-      tabId: string;
-      subTab: string;
-      chaosValue: number;
-      divineValue: number;
-      iconUrl?: string;
-    }>;
     tabs: typeof SPECIAL_TABS;
     fetchedAt: string;
     fileCount: number;
@@ -159,21 +152,6 @@ async function getDesktopStatus(force = false) {
     tabCounts[entry.tabId] = (tabCounts[entry.tabId] || 0) + 1;
   }
 
-  // Provide top representative priced items (with real official icons) for release preview/status
-  const samplePrices = entries
-    .filter((e) => e.iconUrl && e.chaosValue > 0)
-    .sort((a, b) => b.chaosValue - a.chaosValue)
-    .slice(0, 120)
-    .map((e) => ({
-      name: e.name,
-      category: e.category,
-      tabId: e.tabId,
-      subTab: e.subTab,
-      chaosValue: e.chaosValue,
-      divineValue: e.divineValue,
-      iconUrl: e.iconUrl,
-    }));
-
   const payload = {
     appVersion: readDesktopVersion(),
     league: snap.league,
@@ -182,10 +160,9 @@ async function getDesktopStatus(force = false) {
     totalItems: entries.length,
     categoryCounts,
     tabCounts,
-    samplePrices,
     tabs: SPECIAL_TABS,
     fetchedAt: snap.fetchedAt,
-    fileCount: DESKTOP_APP_ALLOWLIST.length + 1,
+    fileCount: DESKTOP_APP_ALLOWLIST.length,
   };
 
   cachedStatus = { fetchedAtMs: now, payload };
@@ -213,10 +190,9 @@ async function startServer() {
         totalItems: 0,
         categoryCounts: {},
         tabCounts: {},
-        samplePrices: [],
         tabs: SPECIAL_TABS,
         fetchedAt: new Date().toISOString(),
-        fileCount: DESKTOP_APP_ALLOWLIST.length + 1,
+        fileCount: DESKTOP_APP_ALLOWLIST.length,
         ...exeInfo,
         error: 'poe.ninja aktuell nicht erreichbar.',
       });
@@ -242,22 +218,6 @@ async function startServer() {
           content,
         });
       }
-
-      entries.push({
-        name: 'ExileLens-PoE2-Desktop/config.default.json',
-        content:
-          JSON.stringify(
-            {
-              updater: {
-                repo: '',
-                branch: 'main',
-                autoUpdateOnPush: true,
-              },
-            },
-            null,
-            2
-          ) + '\n',
-      });
 
       const zipBuffer = createZipBuffer(entries);
       res.status(200);

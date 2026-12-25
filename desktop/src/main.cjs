@@ -15,23 +15,35 @@ const {
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { SPECIAL_TABS, fetchPoeNinjaSnapshot, normalizeKey } = require('./poeNinja.cjs');
+const {
+  SPECIAL_TABS,
+  fetchPoeNinjaSnapshot,
+  normalizeKey,
+  computePriceSnapshotHash,
+} = require('./poeNinja.cjs');
+const { detectStashOpenFromThumbnail } = require('./visionCore.cjs');
 const { buildOverOneDivineSummary } = require('./summary.cjs');
 const {
   checkForGitUpdate,
   applyGitUpdate,
   applyPortableExeUpdate,
   validateGitConfig,
+  detectGitHubRepoFromLocalGitConfig,
 } = require('./updater.cjs');
 
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.1.0';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.2.0';
   } catch {
-    return '2.1.0';
+    return '2.2.0';
   }
 })();
+
+const WATCHER_THUMB_W = 320;
+const WATCHER_THUMB_H = 180;
+const WATCHER_INTERVAL_MS = 1000; // 1 Hz ultra-lightweight stash open/change check
+const OCR_IDLE_TIMEOUT_MS = 60_000; // Free ~150 MB RAM when idle in background
 
 function getDataPaths() {
   const dir = path.join(app.getPath('userData'), 'ExileLensCache');
@@ -85,9 +97,6 @@ function createEmptyTabs() {
   return out;
 }
 
-/**
- * Computes rolled-up totals across all Sub-Tabs inside a Special/Stash Tab.
- */
 function rollUpTabTotals(tab, divineRateRaw = 1) {
   const divRate = Math.max(1, Number(divineRateRaw) || 1);
   const subEntries = Object.values(tab.subTabs || {}).filter(Boolean);
@@ -119,7 +128,6 @@ function rollUpTabTotals(tab, divineRateRaw = 1) {
   tab.itemCount = itemCount;
   tab.stackCount = stackCount;
 
-  // Keep active sub-tab's items on tab.items so the transparent overlay renders the currently opened sub-tab
   const activeSub = tab.subTabs[tab.activeSubTab] || subEntries[0];
   tab.items = activeSub ? activeSub.items : [];
   return tab;
@@ -128,21 +136,32 @@ function rollUpTabTotals(tab, divineRateRaw = 1) {
 let paths;
 let config;
 let priceCache;
+let lastPriceHash = '';
 let tabsCache;
 let activeTabId = 'currency';
-let overlayVisible = true;
+let overlayEnabled = true;
+let stashOpen = false;
 let isScanning = false;
+let isWatchingTick = false;
 let scanWatchdogTimer = null;
 let isUpdating = false;
-let lastScanStatus = 'Bereit — wähle deinen PoE2 Stash-Bereich (ROI) oder starte einen Scan.';
+let lastScanStatus = 'Standby — Overlay erscheint automatisch, sobald dein PoE2 Stash geöffnet ist.';
 let lastError = null;
-let prevRoiSignature = null;
+
+// Ultra-lightweight 1 Hz watcher signature state
+let lastScannedThumbSig = null;
+let pendingChangeSig = null;
+let stashClosedMissCount = 0;
+
+// Lazy OCR worker with automatic idle memory release
 let ocrWorker = null;
 let ocrWorkerPromise = null;
+let ocrIdleTimer = null;
+
 let updateState = {
   version: PKG_VERSION,
   mode: app.isPackaged ? 'portable-exe' : 'git',
-  status: 'idle', // idle | checking | available | up-to-date | updating | error
+  status: 'idle', // idle | checking | available | up-to-date | private-wait | updating | error
   message: 'Auto-Updater bereit — prüft beim Start automatisch auf neue Versionen.',
   hasUpdate: false,
   remoteSha: null,
@@ -166,7 +185,8 @@ function buildStatePayload() {
     tabsCache,
     summary: buildOverOneDivineSummary(tabsCache, divineRate),
     activeTabId,
-    overlayVisible,
+    overlayVisible: overlayEnabled,
+    stashOpen,
     isScanning,
     lastScanStatus,
     lastError,
@@ -175,12 +195,25 @@ function buildStatePayload() {
   };
 }
 
-function broadcastState() {
+function broadcastState({ includeOverlay = true } = {}) {
   const payload = buildStatePayload();
-  for (const win of [overlayWin, summaryWin, controlWin]) {
+  const targets = includeOverlay ? [overlayWin, summaryWin, controlWin] : [summaryWin, controlWin];
+  for (const win of targets) {
     if (win && !win.isDestroyed()) {
       win.webContents.send('exilelens:state', payload);
     }
+  }
+}
+
+function syncOverlayWindowVisibility() {
+  if (!overlayWin || overlayWin.isDestroyed()) return;
+  const shouldShow = Boolean(overlayEnabled && stashOpen);
+  if (shouldShow) {
+    if (!overlayWin.isVisible()) {
+      overlayWin.showInactive();
+    }
+  } else if (overlayWin.isVisible()) {
+    overlayWin.hide();
   }
 }
 
@@ -222,10 +255,20 @@ async function refreshPricesFromPoeNinja() {
     const snap = await fetchPoeNinjaSnapshot(config.leagueOverride || null, {
       extraCategories: config.extraCategories || [],
     });
+    const nextHash = computePriceSnapshotHash(snap);
+    const pricesChanged = nextHash !== lastPriceHash;
     priceCache = snap;
-    writeJsonSafe(paths.prices, priceCache);
-    recalculateTabsFromPrices();
     lastError = null;
+
+    // Only recalculate saved tab values & write to disk when prices actually changed
+    if (pricesChanged) {
+      lastPriceHash = nextHash;
+      writeJsonSafe(paths.prices, priceCache);
+      recalculateTabsFromPrices();
+      broadcastState({ includeOverlay: true });
+    } else {
+      broadcastState({ includeOverlay: false });
+    }
   } catch (err) {
     console.warn('[ExileLens] poe.ninja offline fallback:', err.message);
     priceCache = {
@@ -233,8 +276,8 @@ async function refreshPricesFromPoeNinja() {
       offlineFallback: true,
       errorMessage: 'Offline-Cache aktiv: poe.ninja aktuell nicht erreichbar.',
     };
+    broadcastState({ includeOverlay: false });
   }
-  broadcastState();
 }
 
 async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
@@ -248,7 +291,7 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
       hasUpdate: false,
       message: 'Noch kein GitHub-Repository hinterlegt (Format: benutzername/repo).',
     };
-    broadcastState();
+    broadcastState({ includeOverlay: false });
     return updateState;
   }
 
@@ -259,7 +302,7 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
       ? `Prüfe GitHub Releases (${repo}) auf neue Portable-Version...`
       : `Prüfe GitHub (${repo}@${branch}) auf neue Versionen...`,
   };
-  broadcastState();
+  broadcastState({ includeOverlay: false });
 
   const res = await checkForGitUpdate({
     repo,
@@ -278,7 +321,21 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
       message: `Update-Prüfung fehlgeschlagen: ${res.error}`,
       checkedAt: res.checkedAt,
     };
-    broadcastState();
+    broadcastState({ includeOverlay: false });
+    return updateState;
+  }
+
+  if (res.privateRepo) {
+    updateState = {
+      ...updateState,
+      mode: res.mode || updateState.mode,
+      status: 'private-wait',
+      hasUpdate: false,
+      assetDownloadUrl: null,
+      checkedAt: res.checkedAt,
+      message: `${repo} noch privat — Auto-Updater startet automatisch, sobald das Repo auf Public steht.`,
+    };
+    broadcastState({ includeOverlay: false });
     return updateState;
   }
 
@@ -294,7 +351,7 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
       checkedAt: res.checkedAt,
       message: `Aktuell (${res.shortRemoteSha || 'v' + PKG_VERSION}) · ${res.commitMessage || 'Keine neuere Version'}`,
     };
-    broadcastState();
+    broadcastState({ includeOverlay: false });
     return updateState;
   }
 
@@ -309,7 +366,7 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
     checkedAt: res.checkedAt,
     message: `Neues Update verfügbar (${res.shortRemoteSha}): ${res.commitMessage || 'Neue Version'}`,
   };
-  broadcastState();
+  broadcastState({ includeOverlay: false });
 
   if (autoInstallIfEnabled && config.updater.autoUpdateOnPush !== false) {
     return runGitUpdateInstall();
@@ -332,7 +389,7 @@ async function runGitUpdateInstall() {
         ? `Lade neue Portable .exe von ${repo} herunter & installiere...`
         : `Lade & installiere Update von ${repo}@${branch}...`,
   };
-  broadcastState();
+  broadcastState({ includeOverlay: false });
 
   try {
     if (app.isPackaged) {
@@ -351,7 +408,7 @@ async function runGitUpdateInstall() {
         hasUpdate: false,
         message: 'Neue Portable .exe geladen — aktualisiere & starte ExileLens neu...',
       };
-      broadcastState();
+      broadcastState({ includeOverlay: false });
 
       setTimeout(() => {
         app.isQuitting = true;
@@ -376,7 +433,7 @@ async function runGitUpdateInstall() {
       hasUpdate: false,
       message: `Update (${String(applied.newSha || '').slice(0, 7)}) installiert — starte ExileLens neu...`,
     };
-    broadcastState();
+    broadcastState({ includeOverlay: false });
 
     setTimeout(() => {
       app.relaunch();
@@ -390,7 +447,7 @@ async function runGitUpdateInstall() {
       status: 'error',
       message: `Update fehlgeschlagen: ${err.message}`,
     };
-    broadcastState();
+    broadcastState({ includeOverlay: false });
     return updateState;
   } finally {
     isUpdating = false;
@@ -414,7 +471,24 @@ function registerSummaryHotkey(accelerator) {
   }
 }
 
+function scheduleOcrIdleCleanup() {
+  if (ocrIdleTimer) clearTimeout(ocrIdleTimer);
+  ocrIdleTimer = setTimeout(async () => {
+    ocrIdleTimer = null;
+    if (isScanning || !ocrWorker) return;
+    const workerToClose = ocrWorker;
+    ocrWorker = null;
+    ocrWorkerPromise = null;
+    try {
+      await workerToClose.terminate();
+    } catch {
+      // ignore
+    }
+  }, OCR_IDLE_TIMEOUT_MS);
+}
+
 async function ensureOcrWorker() {
+  scheduleOcrIdleCleanup();
   if (ocrWorker) return ocrWorker;
   if (ocrWorkerPromise) return ocrWorkerPromise;
   ocrWorkerPromise = (async () => {
@@ -429,6 +503,7 @@ async function ensureOcrWorker() {
         tessedit_pageseg_mode: '7',
       });
       ocrWorker = worker;
+      scheduleOcrIdleCleanup();
       return worker;
     } catch (err) {
       ocrWorkerPromise = null;
@@ -445,7 +520,7 @@ function beginScanWatchdog() {
       isScanning = false;
       lastError = 'Scan-Zeitüberschreitung (45 s) — bitte erneut versuchen.';
       lastScanStatus = lastError;
-      broadcastState();
+      broadcastState({ includeOverlay: false });
     }
   }, 45000);
 }
@@ -457,69 +532,88 @@ function clearScanWatchdog() {
   }
 }
 
+/**
+ * Computes a tiny 16x16 grayscale signature directly from the 320x180 BGRA watcher thumbnail
+ * inside the normalized ROI (zero resizing, zero PNG encoding, <0.1 ms).
+ */
+function computeRoiSignatureFromThumb(bitmap, thumbW, thumbH, roiNorm) {
+  const rx = Math.max(0, Math.min(thumbW - 2, Math.floor(roiNorm.x * thumbW)));
+  const ry = Math.max(0, Math.min(thumbH - 2, Math.floor(roiNorm.y * thumbH)));
+  const rw = Math.max(2, Math.min(thumbW - rx, Math.ceil(roiNorm.w * thumbW)));
+  const rh = Math.max(2, Math.min(thumbH - ry, Math.ceil(roiNorm.h * thumbH)));
+
+  const sig = new Uint8Array(16 * 16);
+  for (let gy = 0; gy < 16; gy++) {
+    const py = Math.min(thumbH - 1, ry + Math.floor(((gy + 0.5) * rh) / 16));
+    for (let gx = 0; gx < 16; gx++) {
+      const px = Math.min(thumbW - 1, rx + Math.floor(((gx + 0.5) * rw) / 16));
+      const k = (py * thumbW + px) * 4;
+      // BGRA byte order from Electron nativeImage.toBitmap()
+      sig[gy * 16 + gx] = (bitmap[k + 2] * 77 + bitmap[k + 1] * 150 + bitmap[k] * 29) >> 8;
+    }
+  }
+  return sig;
+}
+
+function signatureMeanDiff(a, b) {
+  if (!a || !b || a.length !== b.length) return 255;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff += Math.abs(a[i] - b[i]);
+  }
+  return diff / a.length;
+}
+
+/**
+ * Full-resolution ROI screen capture.
+ * Because overlayWin uses setContentProtection(true) (WDA_EXCLUDEFROMCAPTURE on Windows),
+ * the overlay NEVER needs to hide or change opacity -> ZERO flicker!
+ */
 async function captureRoiNativeImage() {
   const display = screen.getPrimaryDisplay();
   const sf = display.scaleFactor || 1;
   const fullW = Math.round(display.bounds.width * sf);
   const fullH = Math.round(display.bounds.height * sf);
 
-  const hadOverlay = overlayWin && !overlayWin.isDestroyed() && overlayVisible;
-  if (hadOverlay) {
-    overlayWin.setOpacity(0);
-    await new Promise((r) => setTimeout(r, 30));
+  const sources = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width: fullW, height: fullH },
+  });
+  if (!sources || sources.length === 0) {
+    throw new Error('Kein Bildschirm für die Erfassung gefunden.');
+  }
+  const thumb = sources[0].thumbnail;
+  const sz = thumb.getSize();
+  if (!sz.width || !sz.height) {
+    throw new Error('Bildschirmaufnahme lieferte ein leeres Bild.');
   }
 
-  try {
-    const sources = await desktopCapturer.getSources({
-      types: ['screen'],
-      thumbnailSize: { width: fullW, height: fullH },
-    });
-    if (!sources || sources.length === 0) {
-      throw new Error('Kein Bildschirm für die Erfassung gefunden.');
-    }
-    const thumb = sources[0].thumbnail;
-    const sz = thumb.getSize();
-    if (!sz.width || !sz.height) {
-      throw new Error('Bildschirmaufnahme lieferte ein leeres Bild.');
-    }
+  const scaleX = sz.width / display.bounds.width;
+  const scaleY = sz.height / display.bounds.height;
+  const roi = config.roi;
+  const cx = Math.max(0, Math.min(sz.width - 16, Math.round(roi.x * scaleX)));
+  const cy = Math.max(0, Math.min(sz.height - 16, Math.round(roi.y * scaleY)));
+  const cw = Math.max(16, Math.min(sz.width - cx, Math.round(roi.width * scaleX)));
+  const ch = Math.max(16, Math.min(sz.height - cy, Math.round(roi.height * scaleY)));
 
-    const scaleX = sz.width / display.bounds.width;
-    const scaleY = sz.height / display.bounds.height;
-    const roi = config.roi;
-    const cx = Math.max(0, Math.min(sz.width - 16, Math.round(roi.x * scaleX)));
-    const cy = Math.max(0, Math.min(sz.height - 16, Math.round(roi.y * scaleY)));
-    const cw = Math.max(16, Math.min(sz.width - cx, Math.round(roi.width * scaleX)));
-    const ch = Math.max(16, Math.min(sz.height - cy, Math.round(roi.height * scaleY)));
-
-    return thumb.crop({ x: cx, y: cy, width: cw, height: ch });
-  } finally {
-    if (hadOverlay && overlayWin && !overlayWin.isDestroyed()) {
-      overlayWin.setOpacity(1);
-    }
-  }
+  return thumb.crop({ x: cx, y: cy, width: cw, height: ch });
 }
 
-function computeImageSignature(img) {
-  const small = img.resize({ width: 24, height: 24 });
-  const buf = small.toBitmap();
-  const sig = new Uint8Array(24 * 24);
-  for (let i = 0, j = 0; i < buf.length && j < sig.length; i += 4, j++) {
-    sig[j] = Math.round((buf[i] + buf[i + 1] + buf[i + 2]) / 3);
-  }
-  return sig;
-}
-
-async function triggerLocalDesktopScan() {
+async function triggerLocalDesktopScan({ forceShowOverlay = false } = {}) {
   if (isScanning || !overlayWin || overlayWin.isDestroyed()) return false;
+  if (forceShowOverlay) {
+    stashOpen = true;
+    syncOverlayWindowVisibility();
+  }
+
   isScanning = true;
   beginScanWatchdog();
   lastError = null;
   lastScanStatus = 'Erfasse PoE2-Bereich & erkenne Items lokal...';
-  broadcastState();
+  broadcastState({ includeOverlay: false });
 
   try {
     const cropped = await captureRoiNativeImage();
-    prevRoiSignature = computeImageSignature(cropped);
     const dataUrl = 'data:image/png;base64,' + cropped.toPNG().toString('base64');
     overlayWin.webContents.send('exilelens:run-local-scan', {
       dataUrl,
@@ -531,42 +625,99 @@ async function triggerLocalDesktopScan() {
     clearScanWatchdog();
     lastError = `Erfassung fehlgeschlagen: ${err.message}`;
     lastScanStatus = lastError;
-    broadcastState();
+    broadcastState({ includeOverlay: false });
     return false;
   }
 }
 
-async function checkAutoScanOnChange() {
-  if (isScanning || !config?.autoScanOnChange || !overlayVisible) return;
+/**
+ * Ultra-low-overhead 1 Hz watcher:
+ * 1. Grabs a tiny 320x180 screen thumbnail (~1-2 ms CPU, zero PNG encoding).
+ * 2. Checks whether a PoE2 Stash Tab is actually open inside the ROI.
+ * 3. If CLOSED -> hides overlay immediately & does NOT scan (near-0% background usage).
+ * 4. If OPEN -> shows overlay without stealing focus and triggers ONE scan only when
+ *    the ROI content changed and settled across 1 tick.
+ */
+async function watchStashOncePerSecond() {
+  if (isWatchingTick || isScanning || roiWin) return;
   if (!overlayWin || overlayWin.isDestroyed()) return;
-  if (!priceCache?.prices || Object.keys(priceCache.prices).length === 0) return;
+  if (!overlayEnabled) {
+    if (stashOpen) {
+      stashOpen = false;
+      syncOverlayWindowVisibility();
+    }
+    return;
+  }
 
+  isWatchingTick = true;
   try {
-    const cropped = await captureRoiNativeImage();
-    const sig = computeImageSignature(cropped);
-    if (!prevRoiSignature) {
-      prevRoiSignature = sig;
+    const display = screen.getPrimaryDisplay().bounds;
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: WATCHER_THUMB_W, height: WATCHER_THUMB_H },
+    });
+    if (!sources || sources.length === 0) return;
+
+    const thumb = sources[0].thumbnail;
+    const sz = thumb.getSize();
+    if (!sz.width || !sz.height) return;
+
+    const bitmap = thumb.toBitmap();
+    const roi = config.roi;
+    const roiNorm = {
+      x: Math.max(0, Math.min(0.98, roi.x / Math.max(1, display.width))),
+      y: Math.max(0, Math.min(0.98, roi.y / Math.max(1, display.height))),
+      w: Math.max(0.02, Math.min(1, roi.width / Math.max(1, display.width))),
+      h: Math.max(0.02, Math.min(1, roi.height / Math.max(1, display.height))),
+    };
+
+    const openCheck = detectStashOpenFromThumbnail(bitmap, sz.width, sz.height, roiNorm, 'bgra');
+    const prevOpen = stashOpen;
+
+    if (!openCheck.isOpen) {
+      // Single-tick debounce on close prevents brief tooltip flashes from hiding the overlay
+      stashClosedMissCount++;
+      if (stashOpen && stashClosedMissCount >= 1) {
+        stashOpen = false;
+        pendingChangeSig = null;
+        syncOverlayWindowVisibility();
+        broadcastState({ includeOverlay: true });
+      }
       return;
     }
-    let diff = 0;
-    for (let i = 0; i < sig.length; i++) {
-      diff += Math.abs(sig[i] - prevRoiSignature[i]);
+
+    stashClosedMissCount = 0;
+    if (!prevOpen) {
+      stashOpen = true;
+      syncOverlayWindowVisibility();
+      broadcastState({ includeOverlay: true });
+    } else {
+      syncOverlayWindowVisibility();
     }
-    if (diff / sig.length > 14) {
-      prevRoiSignature = sig;
-      isScanning = true;
-      beginScanWatchdog();
-      lastError = null;
-      lastScanStatus = 'Tab- oder Sub-Tab-Wechsel erkannt — scanne lokal...';
-      broadcastState();
-      const dataUrl = 'data:image/png;base64,' + cropped.toPNG().toString('base64');
-      overlayWin.webContents.send('exilelens:run-local-scan', {
-        dataUrl,
-        roi: config.roi,
-      });
+
+    if (!config.autoScanOnChange) return;
+    if (!priceCache?.prices || Object.keys(priceCache.prices).length === 0) return;
+
+    const curSig = computeRoiSignatureFromThumb(bitmap, sz.width, sz.height, roiNorm);
+    const diffFromScanned = signatureMeanDiff(curSig, lastScannedThumbSig);
+
+    if (diffFromScanned > 10) {
+      if (pendingChangeSig && signatureMeanDiff(curSig, pendingChangeSig) <= 5) {
+        // Screen stabilized after tab/sub-tab switch -> run ONE full-res scan
+        lastScannedThumbSig = curSig;
+        pendingChangeSig = null;
+        await triggerLocalDesktopScan();
+      } else {
+        // First tick of a new tab -> wait 1s so animations settle cleanly
+        pendingChangeSig = curSig;
+      }
+    } else {
+      pendingChangeSig = null;
     }
   } catch {
-    // Ignore transient capture errors
+    // Ignore transient desktopCapturer errors
+  } finally {
+    isWatchingTick = false;
   }
 }
 
@@ -587,6 +738,7 @@ function createOverlayWindow() {
     skipTaskbar: true,
     hasShadow: false,
     alwaysOnTop: true,
+    show: false, // Only shown when 1 Hz watcher confirms PoE2 Stash is open
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -594,11 +746,15 @@ function createOverlayWindow() {
     },
   });
 
+  // Excludes the overlay window from Windows screen capture (WDA_EXCLUDEFROMCAPTURE) -> ZERO flicker!
+  overlayWin.setContentProtection(true);
   overlayWin.setAlwaysOnTop(true, 'screen-saver');
   overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   overlayWin.setIgnoreMouseEvents(true, { forward: true });
   overlayWin.loadFile(path.join(__dirname, 'overlay.html'));
-  overlayWin.webContents.on('did-finish-load', () => broadcastState());
+  overlayWin.webContents.on('did-finish-load', () => {
+    broadcastState({ includeOverlay: true });
+  });
 }
 
 function createSummaryWindow() {
@@ -621,6 +777,7 @@ function createSummaryWindow() {
     },
   });
 
+  summaryWin.setContentProtection(true);
   summaryWin.setAlwaysOnTop(true, 'screen-saver');
   summaryWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   summaryWin.loadFile(path.join(__dirname, 'summary.html'));
@@ -630,10 +787,9 @@ function createSummaryWindow() {
     const [sx, sy] = summaryWin.getPosition();
     config.summaryPosition = { x: sx, y: sy };
     writeJsonSafe(paths.config, config);
-    broadcastState();
   });
 
-  summaryWin.webContents.on('did-finish-load', () => broadcastState());
+  summaryWin.webContents.on('did-finish-load', () => broadcastState({ includeOverlay: false }));
 }
 
 function toggleSummaryWindow() {
@@ -643,7 +799,7 @@ function toggleSummaryWindow() {
   } else {
     summaryWin.show();
     summaryWin.focus();
-    broadcastState();
+    broadcastState({ includeOverlay: false });
   }
 }
 
@@ -698,7 +854,7 @@ function createControlWindow() {
   });
   controlWin.setMenuBarVisibility(false);
   controlWin.loadFile(path.join(__dirname, 'control.html'));
-  controlWin.webContents.on('did-finish-load', () => broadcastState());
+  controlWin.webContents.on('did-finish-load', () => broadcastState({ includeOverlay: false }));
   controlWin.on('close', (e) => {
     if (!app.isQuitting) {
       e.preventDefault();
@@ -721,17 +877,14 @@ function createSystemTray() {
       { label: 'Steuerung öffnen', click: () => createControlWindow() },
       { label: `Summary ≥ 1 div (${config.hotkey})`, click: () => toggleSummaryWindow() },
       { label: 'Erfassungsbereich (ROI) wählen', click: () => openRoiSelectorWindow() },
-      { label: 'Bereich jetzt scannen', click: () => triggerLocalDesktopScan() },
+      { label: 'Bereich jetzt scannen', click: () => triggerLocalDesktopScan({ forceShowOverlay: true }) },
       { type: 'separator' },
       {
-        label: overlayVisible ? 'Overlay ausblenden' : 'Overlay einblenden',
+        label: overlayEnabled ? 'Overlay pausieren' : 'Overlay aktivieren',
         click: () => {
-          overlayVisible = !overlayVisible;
-          if (overlayWin && !overlayWin.isDestroyed()) {
-            if (overlayVisible) overlayWin.showInactive();
-            else overlayWin.hide();
-          }
-          broadcastState();
+          overlayEnabled = !overlayEnabled;
+          syncOverlayWindowVisibility();
+          broadcastState({ includeOverlay: true });
           tray.setContextMenu(buildMenu());
         },
       },
@@ -756,6 +909,9 @@ app.whenReady().then(async () => {
   const display = screen.getPrimaryDisplay().bounds;
 
   const defaultUpdater = readJsonSafe(path.join(APP_DIR, 'config.default.json'), {});
+  const savedConfig = readJsonSafe(paths.config, {});
+  const autoDetectedRepo = detectGitHubRepoFromLocalGitConfig(APP_DIR);
+  const resolvedDefaultRepo = defaultUpdater?.updater?.repo || autoDetectedRepo || '';
 
   config = {
     roi: {
@@ -769,17 +925,17 @@ app.whenReady().then(async () => {
     autoScanOnChange: true,
     leagueOverride: null,
     extraCategories: [],
+    ...savedConfig,
     updater: {
-      repo: defaultUpdater?.updater?.repo || '',
-      branch: defaultUpdater?.updater?.branch || 'main',
-      autoUpdateOnPush: true,
-      installedSha: null,
+      repo: savedConfig?.updater?.repo || resolvedDefaultRepo,
+      branch: savedConfig?.updater?.branch || defaultUpdater?.updater?.branch || 'main',
+      autoUpdateOnPush:
+        savedConfig?.updater?.autoUpdateOnPush !== undefined
+          ? Boolean(savedConfig.updater.autoUpdateOnPush)
+          : defaultUpdater?.updater?.autoUpdateOnPush !== false,
+      installedSha: savedConfig?.updater?.installedSha || null,
     },
-    ...readJsonSafe(paths.config, {}),
   };
-  if (!config.updater) {
-    config.updater = { repo: '', branch: 'main', autoUpdateOnPush: true, installedSha: null };
-  }
 
   priceCache = readJsonSafe(paths.prices, {
     league: 'Lädt...',
@@ -790,6 +946,7 @@ app.whenReady().then(async () => {
     fetchedAt: null,
     offlineFallback: false,
   });
+  lastPriceHash = computePriceSnapshotHash(priceCache);
 
   const savedTabs = readJsonSafe(paths.tabs, {});
   const empty = createEmptyTabs();
@@ -805,17 +962,18 @@ app.whenReady().then(async () => {
   createSystemTray();
   registerSummaryHotkey(config.hotkey);
 
-  // Automatic update check & installation IMMEDIATELY on startup (in parallel with poe.ninja sync)
+  // Automatic update check & installation IMMEDIATELY on startup
   runGitUpdateCheck({ autoInstallIfEnabled: true }).catch(() => {});
   setInterval(() => runGitUpdateCheck({ autoInstallIfEnabled: true }), 30 * 60 * 1000);
 
   await refreshPricesFromPoeNinja();
   setInterval(refreshPricesFromPoeNinja, 60 * 60 * 1000); // Hourly poe.ninja refresh
-  setInterval(checkAutoScanOnChange, 2200); // Automatic Tab & Sub-Tab detection
+  setInterval(watchStashOncePerSecond, WATCHER_INTERVAL_MS); // 1 Hz ultra-lightweight stash open/change check
 });
 
 app.on('will-quit', async () => {
   globalShortcut.unregisterAll();
+  if (ocrIdleTimer) clearTimeout(ocrIdleTimer);
   if (ocrWorker) {
     try {
       await ocrWorker.terminate();
@@ -841,12 +999,13 @@ ipcMain.handle('exilelens:save-roi', (_evt, rect) => {
       width: Math.round(rect.width),
       height: Math.round(rect.height),
     };
-    prevRoiSignature = null;
+    lastScannedThumbSig = null;
+    pendingChangeSig = null;
     writeJsonSafe(paths.config, config);
-    broadcastState();
+    broadcastState({ includeOverlay: true });
   }
   if (roiWin && !roiWin.isDestroyed()) roiWin.close();
-  setTimeout(() => triggerLocalDesktopScan(), 200);
+  setTimeout(() => watchStashOncePerSecond(), 250);
   return config.roi;
 });
 
@@ -857,7 +1016,7 @@ ipcMain.handle('exilelens:cancel-roi', () => {
 
 ipcMain.handle('exilelens:set-hotkey', (_evt, accelerator) => {
   const ok = registerSummaryHotkey(accelerator);
-  broadcastState();
+  broadcastState({ includeOverlay: false });
   return { ok, hotkey: config.hotkey };
 });
 
@@ -876,9 +1035,9 @@ ipcMain.handle('exilelens:select-tab', (_evt, tabId, subTabKey) => {
     activeTabId = tabId;
     if (subTabKey && tabsCache[tabId].subTabs && tabsCache[tabId].subTabs[subTabKey]) {
       tabsCache[tabId].activeSubTab = subTabKey;
-      rollUpTabTotals(tabsCache[tabId]);
+      rollUpTabTotals(tabsCache[tabId], priceCache?.divineToChaos || 1);
     }
-    broadcastState();
+    broadcastState({ includeOverlay: true });
   }
   return activeTabId;
 });
@@ -886,7 +1045,7 @@ ipcMain.handle('exilelens:select-tab', (_evt, tabId, subTabKey) => {
 ipcMain.handle('exilelens:toggle-autoscan', (_evt, enabled) => {
   config.autoScanOnChange = Boolean(enabled);
   writeJsonSafe(paths.config, config);
-  broadcastState();
+  broadcastState({ includeOverlay: false });
   return config.autoScanOnChange;
 });
 
@@ -895,7 +1054,7 @@ ipcMain.handle('exilelens:refresh-prices', async () => {
   return true;
 });
 
-ipcMain.handle('exilelens:trigger-scan', () => triggerLocalDesktopScan());
+ipcMain.handle('exilelens:trigger-scan', () => triggerLocalDesktopScan({ forceShowOverlay: true }));
 
 ipcMain.handle('exilelens:scan-screenshot-file', async () => {
   if (isScanning || !overlayWin || overlayWin.isDestroyed()) return false;
@@ -917,7 +1076,7 @@ ipcMain.handle('exilelens:scan-screenshot-file', async () => {
   beginScanWatchdog();
   lastError = null;
   lastScanStatus = `Scanne Screenshot lokal (${path.basename(filePath)})...`;
-  broadcastState();
+  broadcastState({ includeOverlay: false });
 
   overlayWin.webContents.send('exilelens:run-local-scan', {
     dataUrl,
@@ -927,9 +1086,8 @@ ipcMain.handle('exilelens:scan-screenshot-file', async () => {
 });
 
 /**
- * Disk-cached official PoE2 icon fetcher strictly allowlisted to:
- * - https://assets.poe.ninja/poe2/items/...
- * - https://web.poecdn.com/gen/image/...
+ * Resilient disk-cached official PoE2 icon fetcher with timeout + 2x retry.
+ * Strictly allowlisted to assets.poe.ninja/poe2/items/ and web.poecdn.com/gen/image/.
  */
 ipcMain.handle('exilelens:fetch-icon-dataurl', async (_evt, rawUrl) => {
   try {
@@ -953,16 +1111,37 @@ ipcMain.handle('exilelens:fetch-icon-dataurl', async (_evt, rawUrl) => {
 
     if (fs.existsSync(localFile)) {
       const cached = fs.readFileSync(localFile);
-      return `data:${mime};base64,${cached.toString('base64')}`;
+      if (cached.length > 64) {
+        return `data:${mime};base64,${cached.toString('base64')}`;
+      }
     }
 
-    const res = await fetch(safeUrl, {
-      headers: { 'User-Agent': 'ExileLens-PoE2-Desktop/2.0 (+https://poe.ninja/poe2)' },
-    });
-    if (!res.ok) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    fs.writeFileSync(localFile, buf);
-    return `data:${mime};base64,${buf.toString('base64')}`;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      try {
+        const res = await fetch(safeUrl, {
+          headers: { 'User-Agent': 'ExileLens-PoE2-Desktop/2.2 (+https://poe.ninja/poe2)' },
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          if (buf.length > 64) {
+            fs.writeFileSync(localFile, buf);
+            return `data:${mime};base64,${buf.toString('base64')}`;
+          }
+        }
+        if (res.status === 404) return null;
+      } catch {
+        // Retry with short backoff
+      } finally {
+        clearTimeout(timer);
+      }
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -973,7 +1152,6 @@ ipcMain.handle('exilelens:ocr-digits-batch', async (_evt, crops) => {
   try {
     const worker = await ensureOcrWorker();
     const out = [];
-    // Support up to 576 stack crops in a single pass (covers a completely full 24x24 Quad Stash Tab)
     for (const crop of crops.slice(0, 576)) {
       if (!crop || typeof crop.dataUrl !== 'string') continue;
       try {
@@ -987,6 +1165,7 @@ ipcMain.handle('exilelens:ocr-digits-batch', async (_evt, crops) => {
         // default quantity stays 1
       }
     }
+    scheduleOcrIdleCleanup();
     return out;
   } catch (err) {
     console.warn('[ExileLens] Local Tesseract OCR unavailable:', err.message);
@@ -1000,17 +1179,18 @@ ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
   if (!result || !result.ok) {
     lastError = result?.error || 'Lokale Erkennung fehlgeschlagen.';
     lastScanStatus = lastError;
-    broadcastState();
+    broadcastState({ includeOverlay: false });
     return false;
   }
 
   const items = Array.isArray(result.items) ? result.items : [];
   if (items.length === 0) {
+    // Never overwrite previously saved tab values when a scan returns 0 items
     lastError = null;
     lastScanStatus =
       result.message ||
-      'Keine belegten PoE2-Stash-Slots im ROI erkannt. Prüfe Fenstermodus (Vollbild) & ROI-Position.';
-    broadcastState();
+      'Keine belegten PoE2-Stash-Slots im ROI erkannt. Gespeicherte Werte bleiben erhalten.';
+    broadcastState({ includeOverlay: false });
     return true;
   }
 
@@ -1039,15 +1219,16 @@ ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
   const subDivTotal = (tab.subTabs[subTabKey].totalChaosValue || 0) / divRate;
   const subSuffix = subTabKey !== 'Standard' ? ` · ${subTabKey}` : '';
   lastError = null;
-  lastScanStatus = `${tab.label}${subSuffix}: ${items.length} Items (${subDivTotal.toFixed(2).replace('.', ',')} div) in ${sec} s · automatisch gespeichert`;
-  broadcastState();
+  lastScanStatus = `${tab.label}${subSuffix}: ${items.length} Items (${subDivTotal.toFixed(2).replace('.', ',')} div) in ${sec} s · gespeichert`;
+  broadcastState({ includeOverlay: true });
   return true;
 });
 
 ipcMain.handle('exilelens:report-scan-status', (_evt, status) => {
   if (typeof status === 'string') {
     lastScanStatus = status;
-    broadcastState();
+    // Never poke overlayWin on status text changes (prevents any redraw churn)
+    broadcastState({ includeOverlay: false });
   }
   return true;
 });
@@ -1068,7 +1249,7 @@ ipcMain.handle('exilelens:clear-tab', (_evt, tabId, subTabKey) => {
     rollUpTabTotals(tabsCache[tabId], divRate);
   }
   writeJsonSafe(paths.tabs, tabsCache);
-  broadcastState();
+  broadcastState({ includeOverlay: true });
   return true;
 });
 
@@ -1086,14 +1267,14 @@ ipcMain.handle('exilelens:save-updater-config', async (_evt, payload) => {
       autoUpdateOnPush,
     };
     writeJsonSafe(paths.config, config);
-    broadcastState();
+    broadcastState({ includeOverlay: false });
     return { ok: true };
   }
 
   const valid = validateGitConfig(repoRaw, branchRaw);
   if (!valid.ok) {
     updateState = { ...updateState, status: 'error', message: valid.error };
-    broadcastState();
+    broadcastState({ includeOverlay: false });
     return { ok: false, error: valid.error };
   }
 
@@ -1104,7 +1285,7 @@ ipcMain.handle('exilelens:save-updater-config', async (_evt, payload) => {
     autoUpdateOnPush,
   };
   writeJsonSafe(paths.config, config);
-  broadcastState();
+  broadcastState({ includeOverlay: false });
   await runGitUpdateCheck({ autoInstallIfEnabled: autoUpdateOnPush });
   return { ok: true };
 });
