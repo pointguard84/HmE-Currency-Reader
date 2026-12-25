@@ -45,24 +45,16 @@ export function createZipBuffer(files: ZipInputFile[], modifiedAt = new Date()):
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
   let offset = 0;
+  let totalEntries = 0;
+  const emittedDirs = new Set<string>();
 
-  for (const file of files) {
-    // Normalize zip internal path separators to forward slashes and strip any leading slash
-    const safeName = file.name.replace(/\\/g, '/').replace(/^\/+/, '');
-    if (!safeName || safeName.includes('..')) {
-      throw new Error(`Invalid ZIP entry path: ${file.name}`);
-    }
-
+  const pushEntry = (safeName: string, rawBuf: Buffer, isDir: boolean) => {
     const nameBuf = Buffer.from(safeName, 'utf8');
-    const rawBuf = Buffer.isBuffer(file.content)
-      ? file.content
-      : Buffer.from(file.content, 'utf8');
-
-    const checksum = crc32(rawBuf);
-    const deflated = zlib.deflateRawSync(rawBuf, { level: 6 });
+    const checksum = isDir ? 0 : crc32(rawBuf);
+    const deflated = isDir ? Buffer.alloc(0) : zlib.deflateRawSync(rawBuf, { level: 6 });
 
     // Use deflate when smaller, otherwise store uncompressed
-    const useDeflate = deflated.length < rawBuf.length;
+    const useDeflate = !isDir && deflated.length < rawBuf.length;
     const method = useDeflate ? 8 : 0;
     const payloadBuf = useDeflate ? deflated : rawBuf;
 
@@ -85,7 +77,7 @@ export function createZipBuffer(files: ZipInputFile[], modifiedAt = new Date()):
     // Central Directory File Header (46 bytes + filename)
     const centralHeader = Buffer.alloc(46);
     centralHeader.writeUInt32LE(0x02014b50, 0); // Central directory signature
-    centralHeader.writeUInt16LE(20, 4); // Version made by (FAT, 2.0)
+    centralHeader.writeUInt16LE(20, 4); // Version made by (MS-DOS/FAT, 2.0)
     centralHeader.writeUInt16LE(20, 6); // Version needed (2.0)
     centralHeader.writeUInt16LE(0x0800, 8); // UTF-8 flag
     centralHeader.writeUInt16LE(method, 10);
@@ -99,12 +91,39 @@ export function createZipBuffer(files: ZipInputFile[], modifiedAt = new Date()):
     centralHeader.writeUInt16LE(0, 32); // Comment length
     centralHeader.writeUInt16LE(0, 34); // Disk start
     centralHeader.writeUInt16LE(0, 36); // Internal attributes
-    centralHeader.writeUInt32LE(0, 38); // External attributes
+    // MS-DOS external file attributes: 0x10 for directories, 0x20 (archive) for files
+    centralHeader.writeUInt32LE(isDir ? 0x10 : 0x20, 38);
     centralHeader.writeUInt32LE(offset, 42); // Local header relative offset
 
     centralParts.push(centralHeader, nameBuf);
 
     offset += localHeader.length + nameBuf.length + payloadBuf.length;
+    totalEntries++;
+  };
+
+  for (const file of files) {
+    // Normalize zip internal path separators to forward slashes and strip any leading slash
+    const safeName = file.name.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!safeName || safeName.includes('..') || safeName.endsWith('/')) {
+      throw new Error(`Invalid ZIP entry path: ${file.name}`);
+    }
+
+    // Emit parent directory records so Windows Explorer and 7-Zip always show folders cleanly
+    const segments = safeName.split('/');
+    let dirPrefix = '';
+    for (let i = 0; i < segments.length - 1; i++) {
+      dirPrefix += segments[i] + '/';
+      if (!emittedDirs.has(dirPrefix)) {
+        emittedDirs.add(dirPrefix);
+        pushEntry(dirPrefix, Buffer.alloc(0), true);
+      }
+    }
+
+    const rawBuf = Buffer.isBuffer(file.content)
+      ? file.content
+      : Buffer.from(file.content, 'utf8');
+
+    pushEntry(safeName, rawBuf, false);
   }
 
   const centralDirBuf = Buffer.concat(centralParts);
@@ -112,8 +131,8 @@ export function createZipBuffer(files: ZipInputFile[], modifiedAt = new Date()):
   eocd.writeUInt32LE(0x06054b50, 0); // End of central directory signature
   eocd.writeUInt16LE(0, 4); // Disk number
   eocd.writeUInt16LE(0, 6); // Disk with CD
-  eocd.writeUInt16LE(files.length, 8); // Entries on disk
-  eocd.writeUInt16LE(files.length, 10); // Total entries
+  eocd.writeUInt16LE(totalEntries, 8); // Entries on disk
+  eocd.writeUInt16LE(totalEntries, 10); // Total entries
   eocd.writeUInt32LE(centralDirBuf.length, 12); // CD size
   eocd.writeUInt32LE(offset, 16); // CD offset
   eocd.writeUInt16LE(0, 20); // Comment length

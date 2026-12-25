@@ -3,53 +3,69 @@
   <head>
     <meta charset="UTF-8" />
     <title>ExileLens Erfassungsbereich wählen</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=JetBrains+Mono:wght@600&family=Plus+Jakarta+Sans:wght@500;600&display=swap"
+      rel="stylesheet"
+    />
     <style>
       * { box-sizing: border-box; margin: 0; padding: 0; }
       html, body {
         width: 100vw;
         height: 100vh;
-        background: rgba(10, 11, 15, 0.42);
+        background: rgba(7, 8, 12, 0.48);
         cursor: crosshair;
         user-select: none;
         overflow: hidden;
-        font-family: system-ui, -apple-system, sans-serif;
+        font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
       }
       #hint {
         position: fixed;
         top: 24px;
         left: 50%;
         transform: translateX(-50%);
-        background: #13151c;
-        color: #f5e6c4;
-        border: 1px solid #c89b3c;
-        padding: 10px 18px;
-        border-radius: 6px;
+        background: rgba(16, 18, 25, 0.96);
+        color: #f3e0b5;
+        border: 1px solid rgba(200, 155, 60, 0.72);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+        padding: 11px 20px;
+        border-radius: 5px;
         font-size: 13px;
         pointer-events: none;
+        text-align: center;
+      }
+      #hint strong {
+        font-family: "Cinzel", Georgia, serif;
+        letter-spacing: 0.05em;
+        margin-right: 8px;
       }
       #selection {
         position: fixed;
         display: none;
         border: 2px solid #c89b3c;
-        background: rgba(200, 155, 60, 0.14);
+        background: rgba(200, 155, 60, 0.12);
+        box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.8), inset 0 0 0 1px rgba(243, 224, 181, 0.35);
         pointer-events: none;
       }
       #dims {
         position: absolute;
         bottom: 6px;
         right: 8px;
-        font-size: 11px;
-        font-family: monospace;
-        color: #f5dfa8;
-        background: rgba(12, 13, 16, 0.9);
-        padding: 2px 6px;
+        font-size: 11.5px;
+        font-family: "JetBrains Mono", Consolas, monospace;
+        color: #f3e0b5;
+        background: rgba(10, 11, 16, 0.94);
+        border: 1px solid rgba(200, 155, 60, 0.45);
+        padding: 3px 7px;
         border-radius: 3px;
       }
     </style>
   </head>
   <body>
     <div id="hint">
-      Ziehe mit der Maus ein Rechteck über deinen PoE2-Stash-Bereich · ESC bricht ab
+      <strong>EXILELENS</strong>
+      Ziehe das Rechteck exakt über dein PoE2-Stash-Fenster (Special, Normal oder Quad) · ESC bricht ab
     </div>
     <div id="selection"><span id="dims"></span></div>
 
@@ -62,7 +78,7 @@
       let dragging = false;
 
       window.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') api.cancelRoi();
+        if (e.key === 'Escape' && api) api.cancelRoi();
       });
 
       window.addEventListener('mousedown', (e) => {
@@ -96,9 +112,9 @@
         const y = Math.min(startY, e.clientY);
         const width = Math.abs(e.clientX - startX);
         const height = Math.abs(e.clientY - startY);
-        if (width >= 60 && height >= 60) {
+        if (width >= 60 && height >= 60 && api) {
           api.saveRoi({ x, y, width, height });
-        } else {
+        } else if (api) {
           api.cancelRoi();
         }
       });

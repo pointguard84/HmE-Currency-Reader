@@ -16,8 +16,8 @@
       }
       #roi-outline {
         position: fixed;
-        border: 1px dashed rgba(200, 155, 60, 0.35);
-        border-radius: 3px;
+        border: 1px dashed rgba(200, 155, 60, 0.34);
+        border-radius: 2px;
         pointer-events: none;
       }
       .item-price-slot {
@@ -30,58 +30,69 @@
       .chaos-tag {
         width: 100%;
         text-align: center;
-        font-size: 11px;
+        font-size: 10.5px;
         font-weight: 700;
+        font-variant-numeric: tabular-nums;
         line-height: 1.15;
-        padding: 1px 3px;
+        padding: 1px 2px;
         border-radius: 2px;
-        color: #f4f1e8;
-        background: linear-gradient(to top, rgba(6, 7, 10, 0.96), rgba(6, 7, 10, 0.78));
+        color: #f3efe6;
+        background: linear-gradient(to top, rgba(7, 8, 11, 0.96) 0%, rgba(7, 8, 11, 0.82) 78%, rgba(7, 8, 11, 0.2) 100%);
         text-shadow: 0 1px 2px #000;
         white-space: nowrap;
         overflow: hidden;
-        text-overflow: ellipsis;
+      }
+      .chaos-tag.quad {
+        font-size: 8.5px;
+        line-height: 1.05;
+        padding: 0 1px;
+        letter-spacing: -0.03em;
       }
       .chaos-tag.high {
-        color: #f5d68e;
-        border-bottom: 1px solid rgba(200, 155, 60, 0.75);
+        color: #f2cf7e;
+        border-bottom: 1px solid rgba(200, 155, 60, 0.88);
       }
-      video { display: none; }
     </style>
   </head>
   <body>
     <div id="roi-outline"></div>
     <div id="slots"></div>
-    <video id="cap-video" autoplay muted playsinline></video>
 
+    <script src="./poe2Vision.js"></script>
     <script>
       const api = window.exileLensDesktop;
+      const vision = window.ExileLensVision;
       const roiEl = document.getElementById('roi-outline');
       const slotsEl = document.getElementById('slots');
-      const videoEl = document.getElementById('cap-video');
 
       let currentState = null;
-      let streamReady = false;
-      let prevSignature = null;
+      let iconsPrewarmedKey = '';
 
-      function formatChaosCompact(v) {
-        if (!Number.isFinite(v) || v <= 0) return '0c';
-        if (v < 1) return v.toFixed(1) + 'c';
-        if (v < 10) return Number(v.toFixed(1)) + 'c';
-        if (v < 1000) return Math.round(v) + 'c';
-        return (v / 1000).toFixed(1) + 'k c';
+      function formatStackPrice(chaosVal, divineRate, isQuad) {
+        if (!Number.isFinite(chaosVal) || chaosVal <= 0) return '0d';
+        const div = chaosVal / Math.max(1, divineRate);
+        if (div >= 100) return Math.round(div) + 'd';
+        if (div >= 10) return div.toFixed(1) + 'd';
+        if (div >= 1) return (isQuad ? div.toFixed(1) : div.toFixed(2)) + 'd';
+        if (div >= 0.01) {
+          const s = div.toFixed(2);
+          return (isQuad ? s.replace(/^0/, '') : s) + 'd';
+        }
+        return isQuad ? '<.01d' : '<0.01d';
       }
 
       function renderOverlay() {
         if (!currentState) return;
-        const roi = currentState.config.roi;
-        roiEl.style.left = roi.x + 'px';
-        roiEl.style.top = roi.y + 'px';
-        roiEl.style.width = roi.width + 'px';
-        roiEl.style.height = roi.height + 'px';
+        const roi = currentState.config?.roi;
+        if (roi) {
+          roiEl.style.left = roi.x + 'px';
+          roiEl.style.top = roi.y + 'px';
+          roiEl.style.width = roi.width + 'px';
+          roiEl.style.height = roi.height + 'px';
+        }
 
-        const tab = currentState.tabsCache[currentState.activeTabId];
-        const divineRate = currentState.priceCache?.divineToChaos || 100;
+        const tab = currentState.tabsCache?.[currentState.activeTabId];
+        const divineRate = Math.max(1, currentState.priceCache?.divineToChaos || 1);
         slotsEl.textContent = '';
 
         if (!tab || !Array.isArray(tab.items)) return;
@@ -93,114 +104,68 @@
           box.style.width = item.screenW + 'px';
           box.style.height = item.screenH + 'px';
 
+          const isQuad = Boolean(item.isSmallQuad || item.screenW < 42);
+          const isOverDiv = (item.totalChaosValue || 0) >= divineRate;
           const label = document.createElement('span');
-          label.className = 'chaos-tag' + (item.totalChaosValue >= divineRate ? ' high' : '');
-          label.textContent = formatChaosCompact(item.totalChaosValue);
+          label.className = 'chaos-tag' + (isQuad ? ' quad' : '') + (isOverDiv ? ' high' : '');
+          label.textContent = formatStackPrice(item.totalChaosValue, divineRate, isQuad);
           box.appendChild(label);
           slotsEl.appendChild(box);
         }
       }
 
-      async function initDesktopCapture() {
-        try {
-          const sourceId = await api.getScreenSourceId();
-          if (!sourceId) return;
-          const stream = await navigator.mediaDevices.getUserMedia({
-            audio: false,
-            video: {
-              mandatory: {
-                chromeMediaSource: 'desktop',
-                chromeMediaSourceId: sourceId,
-              },
-            },
-          });
-          videoEl.srcObject = stream;
-          await videoEl.play();
-          streamReady = true;
-        } catch (err) {
-          console.error('Desktop capture init failed:', err);
-        }
-      }
-
-      function captureRoiBase64() {
-        if (!streamReady || !currentState || videoEl.videoWidth === 0) return null;
-        const roi = currentState.config.roi;
-        const scaleX = videoEl.videoWidth / window.screen.width;
-        const scaleY = videoEl.videoHeight / window.screen.height;
-
-        const sx = Math.max(0, Math.round(roi.x * scaleX));
-        const sy = Math.max(0, Math.round(roi.y * scaleY));
-        const sw = Math.max(32, Math.round(roi.width * scaleX));
-        const sh = Math.max(32, Math.round(roi.height * scaleY));
-
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.min(1280, sw);
-        canvas.height = Math.max(32, Math.round((canvas.width / sw) * sh));
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-        return canvas.toDataURL('image/png');
-      }
-
-      async function scanNow() {
-        const img = captureRoiBase64();
-        if (img) {
-          await api.scanRoiImage(img);
-        }
-      }
-
-      // Automatic tab-open / frame-change detector inside the user's ROI
-      setInterval(async () => {
-        if (!streamReady || !currentState || currentState.isScanning) return;
-        if (!currentState.config.autoScanOnChange) return;
-        if (videoEl.videoWidth === 0) return;
-
-        const roi = currentState.config.roi;
-        const scaleX = videoEl.videoWidth / window.screen.width;
-        const scaleY = videoEl.videoHeight / window.screen.height;
-        const sample = document.createElement('canvas');
-        sample.width = 24;
-        sample.height = 24;
-        const ctx = sample.getContext('2d');
-        ctx.drawImage(
-          videoEl,
-          roi.x * scaleX,
-          roi.y * scaleY,
-          roi.width * scaleX,
-          roi.height * scaleY,
-          0,
-          0,
-          24,
-          24
-        );
-        const px = ctx.getImageData(0, 0, 24, 24).data;
-        const sig = [];
-        for (let i = 0; i < px.length; i += 16) {
-          sig.push(Math.round((px[i] + px[i + 1] + px[i + 2]) / 3));
-        }
-        if (prevSignature) {
-          let diff = 0;
-          for (let i = 0; i < sig.length; i++) diff += Math.abs(sig[i] - prevSignature[i]);
-          if (diff / sig.length > 16) {
-            prevSignature = sig;
-            await scanNow();
-          }
-        } else {
-          prevSignature = sig;
-        }
-      }, 2000);
-
-      api.onState((state) => {
+      window.__renderExileLensPreview = (state) => {
         currentState = state;
         renderOverlay();
-      });
+      };
 
-      api.onTriggerScan(() => scanNow());
+      async function prewarmIconsIfReady() {
+        const prices = currentState?.priceCache?.prices;
+        if (!prices) return;
+        const count = Object.keys(prices).length;
+        const key = `${currentState.priceCache.league || ''}:${count}`;
+        if (count === 0 || iconsPrewarmedKey === key) return;
+        iconsPrewarmedKey = key;
+        api.reportScanStatus(`Lade ${count} offizielle PoE2 Item-Icons in den lokalen Cache...`);
+        try {
+          await vision.ensureTemplates(currentState.priceCache, api, (done, total) => {
+            if (done % 120 === 0 || done === total) {
+              api.reportScanStatus(`Lokaler Icon-Cache: ${done}/${total} offizielle PoE2 Icons bereit.`);
+            }
+          });
+        } catch {
+          iconsPrewarmedKey = '';
+        }
+      }
 
-      api.getState().then((s) => {
-        currentState = s;
-        renderOverlay();
-        initDesktopCapture();
-      });
+      if (api) {
+        api.onRunLocalScan(async (payload) => {
+          try {
+            const result = await vision.scanRoiImageLocally(
+              payload.dataUrl,
+              payload.roi,
+              currentState?.priceCache,
+              currentState?.activeTabId || 'currency',
+              api
+            );
+            await api.commitLocalScan(result);
+          } catch (err) {
+            await api.commitLocalScan({ ok: false, error: err?.message || 'Scan-Fehler' });
+          }
+        });
+
+        api.onState((state) => {
+          currentState = state;
+          renderOverlay();
+          prewarmIconsIfReady();
+        });
+
+        api.getState().then((s) => {
+          currentState = s;
+          renderOverlay();
+          prewarmIconsIfReady();
+        });
+      }
     </script>
   </body>
 </html>

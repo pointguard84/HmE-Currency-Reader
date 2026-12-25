@@ -2,44 +2,50 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
+import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { createZipBuffer } from './src/utils/zipBuilder';
-import {
-  buildEmptyPriceSnapshot,
-  normalizeItemKey,
-  POE2_EXCHANGE_CATEGORIES,
-  SPECIAL_TABS,
-} from './src/data/poe2Catalog';
-import {
-  parseLeaguesResponse,
-  parsePoeNinjaExchangeOverview,
-  selectActiveChallengeLeague,
-  type PoeNinjaExchangeResponse,
-} from './src/utils/poeNinjaParser';
-import { reconcileRecognizedItems } from './src/utils/valuation';
-import type {
-  ExchangeCategory,
-  LeagueInfo,
-  PriceEntry,
-  PriceSnapshot,
-  RawRecognizedItem,
-  SpecialTabId,
-} from './src/types/poe2';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const require = createRequire(import.meta.url);
+
+// Reuse the Desktop App's own poe.ninja module so live catalog stats match 1:1
+const {
+  SPECIAL_TABS,
+  fetchPoeNinjaSnapshot,
+} = require('./desktop/src/poeNinja.cjs') as {
+  SPECIAL_TABS: Array<{ id: string; label: string; shortLabel: string; subTabs: string[] }>;
+  fetchPoeNinjaSnapshot: (
+    leagueOverride?: string | null,
+    options?: { probeFutureCategories?: boolean }
+  ) => Promise<{
+    league: string;
+    leagues: Array<{ id?: string; name?: string }>;
+    divineToChaos: number;
+    activeCategories: string[];
+    prices: Record<
+      string,
+      {
+        name: string;
+        category: string;
+        tabId: string;
+        subTab: string;
+        aspect: string;
+        chaosValue: number;
+        divineValue: number;
+        iconUrl?: string;
+      }
+    >;
+    fetchedAt: string;
+    offlineFallback: boolean;
+  }>;
+};
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
-
-const POE_NINJA_USER_AGENT = 'ExileLens-PoE2-Overlay/1.0 (+https://poe.ninja/poe2)';
-const ALLOWED_LEAGUE_RE = /^[a-zA-Z0-9 _'-]{1,64}$/;
-const ALLOWED_CATEGORIES = new Set<string>(POE2_EXCHANGE_CATEGORIES);
-const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
-const VALID_TAB_IDS = new Set<string>(SPECIAL_TABS.map((t) => t.id));
-const ALLOWED_HOST_RE = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/;
+const USER_AGENT = 'ExileLens-PoE2-Desktop-Portal/2.0 (+https://poe.ninja/poe2)';
 
 const DESKTOP_APP_ALLOWLIST = [
   'package.json',
@@ -49,225 +55,175 @@ const DESKTOP_APP_ALLOWLIST = [
   'src/main.cjs',
   'src/preload.cjs',
   'src/poeNinja.cjs',
+  'src/visionCore.cjs',
+  'src/poe2Vision.js',
+  'src/summary.cjs',
+  'src/updater.cjs',
   'src/overlay.html',
   'src/roi-selector.html',
   'src/summary.html',
   'src/control.html',
 ] as const;
 
-function resolveRecognitionServerUrl(req: express.Request): string {
-  const envUrl = process.env.APP_URL?.trim();
-  if (envUrl && /^https?:\/\/[a-zA-Z0-9.-]+(?::\d{1,5})?(\/.*)?$/.test(envUrl)) {
-    return envUrl.replace(/\/+$/, '');
-  }
-  const forwardedProto = req.get('x-forwarded-proto')?.split(',')[0]?.trim();
-  const proto = forwardedProto === 'https' || forwardedProto === 'http' ? forwardedProto : req.protocol;
-  const host = req.get('host')?.trim();
-  if (host && ALLOWED_HOST_RE.test(host)) {
-    return `${proto}://${host}`;
-  }
-  return `http://localhost:${PORT}`;
-}
+const PREVIEW_FILE_ALLOWLIST = new Map<string, string>([
+  ['control.html', 'text/html; charset=utf-8'],
+  ['summary.html', 'text/html; charset=utf-8'],
+  ['overlay.html', 'text/html; charset=utf-8'],
+  ['roi-selector.html', 'text/html; charset=utf-8'],
+  ['poe2Vision.js', 'application/javascript; charset=utf-8'],
+]);
 
-const LEAGUE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const PRICE_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes (client polls hourly)
+const ALLOWED_ICON_HOSTS = new Set(['assets.poe.ninja', 'web.poecdn.com']);
+const STATUS_CACHE_TTL_MS = 15 * 60 * 1000;
 
-let cachedLeagues: { data: LeagueInfo[]; fetchedAt: number } | null = null;
-const cachedPriceSnapshots = new Map<string, { data: PriceSnapshot; fetchedAt: number }>();
-
-const ai = process.env.GEMINI_API_KEY
-  ? new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    })
-  : null;
-
-async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 8000): Promise<T> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': POE_NINJA_USER_AGENT,
-      },
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status} from poe.ninja`);
-    }
-    return (await response.json()) as T;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function getPoeNinjaLeagues(forceRefresh = false): Promise<{
-  leagues: LeagueInfo[];
-  activeLeague: string;
-  source: 'live' | 'server-cache' | 'baseline';
-}> {
-  const now = Date.now();
-  if (!forceRefresh && cachedLeagues && now - cachedLeagues.fetchedAt < LEAGUE_CACHE_TTL_MS) {
-    return {
-      leagues: cachedLeagues.data,
-      activeLeague: selectActiveChallengeLeague(cachedLeagues.data),
-      source: 'server-cache',
-    };
-  }
-
-  try {
-    const raw = await fetchJsonWithTimeout<unknown>('https://poe.ninja/poe2/api/economy/leagues');
-    const leagues = parseLeaguesResponse(raw);
-    if (leagues.length > 0) {
-      cachedLeagues = { data: leagues, fetchedAt: now };
-      return {
-        leagues,
-        activeLeague: selectActiveChallengeLeague(leagues),
-        source: 'live',
-      };
-    }
-  } catch (err) {
-    console.warn('[poe.ninja] Leagues fetch failed, using fallback:', (err as Error).message);
-  }
-
-  if (cachedLeagues) {
-    return {
-      leagues: cachedLeagues.data,
-      activeLeague: selectActiveChallengeLeague(cachedLeagues.data),
-      source: 'server-cache',
-    };
-  }
-
-  const empty = buildEmptyPriceSnapshot();
-  return {
-    leagues: empty.leagues,
-    activeLeague: 'Standard',
-    source: 'baseline',
+let cachedStatus: {
+  fetchedAtMs: number;
+  payload: {
+    appVersion: string;
+    league: string;
+    divineToChaos: number;
+    activeCategories: string[];
+    totalItems: number;
+    categoryCounts: Record<string, number>;
+    tabCounts: Record<string, number>;
+    samplePrices: Array<{
+      name: string;
+      category: string;
+      tabId: string;
+      subTab: string;
+      chaosValue: number;
+      divineValue: number;
+      iconUrl?: string;
+    }>;
+    tabs: typeof SPECIAL_TABS;
+    fetchedAt: string;
+    fileCount: number;
   };
+} | null = null;
+
+const PORTABLE_EXE_FILENAME = 'ExileLens-PoE2-Portable.exe';
+const PORTABLE_EXE_PATH = path.resolve(__dirname, 'desktop', 'dist', PORTABLE_EXE_FILENAME);
+
+function readDesktopVersion(): string {
+  try {
+    const pkgPath = path.resolve(__dirname, 'desktop', 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+    return pkg.version || '2.1.0';
+  } catch {
+    return '2.1.0';
+  }
 }
 
-async function fetchLivePoeNinjaPrices(
-  requestedLeague: string | null,
-  forceRefresh = false
-): Promise<PriceSnapshot> {
-  const leagueInfo = await getPoeNinjaLeagues(forceRefresh);
-  const targetLeague =
-    requestedLeague && ALLOWED_LEAGUE_RE.test(requestedLeague)
-      ? requestedLeague
-      : leagueInfo.activeLeague;
-
-  const cacheKey = targetLeague.toLowerCase();
-  const now = Date.now();
-  const existingCache = cachedPriceSnapshots.get(cacheKey);
-  if (!forceRefresh && existingCache && now - existingCache.fetchedAt < PRICE_CACHE_TTL_MS) {
-    return {
-      ...existingCache.data,
-      source: 'server-cache',
-      offlineFallback: false,
-    };
-  }
-
-  const mergedPrices: Record<string, PriceEntry> = {};
-  let divineToChaos = 1;
-  let exaltedToChaos = 1;
-  let liveCategoriesCount = 0;
-
-  // Fetch Currency first so we lock in the exact Divine-to-Chaos conversion rate
-  const primaryCategories: ExchangeCategory[] = ['Currency'];
-  const secondaryCategories = POE2_EXCHANGE_CATEGORIES.filter((c) => c !== 'Currency');
-
-  const fetchCategory = async (category: ExchangeCategory) => {
-    if (!ALLOWED_CATEGORIES.has(category)) return null;
-    const url = `https://poe.ninja/poe2/api/economy/exchange/current/overview?league=${encodeURIComponent(
-      targetLeague
-    )}&type=${encodeURIComponent(category)}`;
+function getPortableExeInfo(): {
+  portableExeReady: boolean;
+  portableExeSizeBytes: number;
+  portableExeFilename: string;
+} {
+  try {
+    const stat = fs.statSync(PORTABLE_EXE_PATH);
+    if (!stat.isFile() || stat.size < 1024 * 1024) {
+      return { portableExeReady: false, portableExeSizeBytes: 0, portableExeFilename: PORTABLE_EXE_FILENAME };
+    }
+    const fd = fs.openSync(PORTABLE_EXE_PATH, 'r');
+    const magic = Buffer.alloc(2);
     try {
-      const payload = await fetchJsonWithTimeout<PoeNinjaExchangeResponse>(url, 8000);
-      return { category, payload };
-    } catch {
-      return null;
+      fs.readSync(fd, magic, 0, 2, 0);
+    } finally {
+      fs.closeSync(fd);
     }
-  };
-
-  for (const cat of primaryCategories) {
-    const res = await fetchCategory(cat);
-    if (res && Array.isArray(res.payload?.lines) && res.payload.lines.length > 0) {
-      const parsed = parsePoeNinjaExchangeOverview(res.payload, res.category, divineToChaos);
-      if (parsed.divineToChaos && parsed.divineToChaos > 0) {
-        divineToChaos = parsed.divineToChaos;
-      }
-      if (parsed.exaltedToChaos && parsed.exaltedToChaos > 0) {
-        exaltedToChaos = parsed.exaltedToChaos;
-      }
-      for (const entry of parsed.entries) {
-        mergedPrices[normalizeItemKey(entry.name)] = entry;
-      }
-      liveCategoriesCount += 1;
-    }
-  }
-
-  const secondaryResults = await Promise.all(secondaryCategories.map((cat) => fetchCategory(cat)));
-  for (const res of secondaryResults) {
-    if (!res || !Array.isArray(res.payload?.lines) || res.payload.lines.length === 0) continue;
-    const parsed = parsePoeNinjaExchangeOverview(res.payload, res.category, divineToChaos);
-    for (const entry of parsed.entries) {
-      mergedPrices[normalizeItemKey(entry.name)] = entry;
-    }
-    liveCategoriesCount += 1;
-  }
-
-  // Always guarantee Chaos Orb = 1.0c
-  const chaosKey = normalizeItemKey('Chaos Orb');
-  if (mergedPrices[chaosKey]) {
-    mergedPrices[chaosKey] = {
-      ...mergedPrices[chaosKey],
-      chaosValue: 1,
-      divineValue: Number((1 / Math.max(1, divineToChaos)).toFixed(4)),
-    };
-  }
-
-  if (liveCategoriesCount > 0) {
-    const snapshot: PriceSnapshot = {
-      league: targetLeague,
-      leagues: leagueInfo.leagues,
-      divineToChaos: Number(divineToChaos.toFixed(2)),
-      exaltedToChaos: Number(exaltedToChaos.toFixed(4)),
-      prices: mergedPrices,
-      fetchedAt: new Date().toISOString(),
-      source: 'live',
-      offlineFallback: false,
-    };
-    cachedPriceSnapshots.set(cacheKey, { data: snapshot, fetchedAt: now });
-    return snapshot;
-  }
-
-  // Fallback to last-known-good server cache if poe.ninja is unreachable
-  if (existingCache) {
+    const isPe = magic[0] === 0x4d && magic[1] === 0x5a; // 'MZ'
     return {
-      ...existingCache.data,
-      source: 'server-cache',
-      offlineFallback: true,
-      errorMessage: 'poe.ninja aktuell nicht erreichbar – zwischengespeicherte Server-Preise aktiv.',
+      portableExeReady: isPe,
+      portableExeSizeBytes: isPe ? stat.size : 0,
+      portableExeFilename: PORTABLE_EXE_FILENAME,
     };
+  } catch {
+    return { portableExeReady: false, portableExeSizeBytes: 0, portableExeFilename: PORTABLE_EXE_FILENAME };
+  }
+}
+
+async function getDesktopStatus(force = false) {
+  const now = Date.now();
+  const exeInfo = getPortableExeInfo();
+  if (!force && cachedStatus && now - cachedStatus.fetchedAtMs < STATUS_CACHE_TTL_MS) {
+    return { ...cachedStatus.payload, ...exeInfo };
   }
 
-  return {
-    ...buildEmptyPriceSnapshot(),
-    league: targetLeague,
-    leagues: leagueInfo.leagues,
-    source: 'empty',
-    offlineFallback: true,
-    errorMessage: 'poe.ninja aktuell nicht erreichbar – bitte lokale zwischengespeicherte Preise prüfen.',
+  const snap = await fetchPoeNinjaSnapshot(null, { probeFutureCategories: true });
+  const entries = Object.values(snap.prices);
+  const categoryCounts: Record<string, number> = {};
+  const tabCounts: Record<string, number> = {};
+
+  for (const entry of entries) {
+    categoryCounts[entry.category] = (categoryCounts[entry.category] || 0) + 1;
+    tabCounts[entry.tabId] = (tabCounts[entry.tabId] || 0) + 1;
+  }
+
+  // Provide top representative priced items (with real official icons) for release preview/status
+  const samplePrices = entries
+    .filter((e) => e.iconUrl && e.chaosValue > 0)
+    .sort((a, b) => b.chaosValue - a.chaosValue)
+    .slice(0, 120)
+    .map((e) => ({
+      name: e.name,
+      category: e.category,
+      tabId: e.tabId,
+      subTab: e.subTab,
+      chaosValue: e.chaosValue,
+      divineValue: e.divineValue,
+      iconUrl: e.iconUrl,
+    }));
+
+  const payload = {
+    appVersion: readDesktopVersion(),
+    league: snap.league,
+    divineToChaos: snap.divineToChaos,
+    activeCategories: snap.activeCategories,
+    totalItems: entries.length,
+    categoryCounts,
+    tabCounts,
+    samplePrices,
+    tabs: SPECIAL_TABS,
+    fetchedAt: snap.fetchedAt,
+    fileCount: DESKTOP_APP_ALLOWLIST.length + 1,
   };
+
+  cachedStatus = { fetchedAtMs: now, payload };
+  return { ...payload, ...exeInfo };
 }
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '8mb' }));
+  app.set('etag', false);
 
-  app.get('/api/download-desktop-app', (req, res) => {
+  app.get('/api/desktop-status', async (req, res) => {
+    try {
+      const force = req.query.force === '1';
+      const status = await getDesktopStatus(force);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(status);
+    } catch (err) {
+      console.error('[/api/desktop-status] Error:', err);
+      const exeInfo = getPortableExeInfo();
+      res.status(502).json({
+        appVersion: readDesktopVersion(),
+        league: 'Standard',
+        divineToChaos: 1,
+        activeCategories: [],
+        totalItems: 0,
+        categoryCounts: {},
+        tabCounts: {},
+        samplePrices: [],
+        tabs: SPECIAL_TABS,
+        fetchedAt: new Date().toISOString(),
+        fileCount: DESKTOP_APP_ALLOWLIST.length + 1,
+        ...exeInfo,
+        error: 'poe.ninja aktuell nicht erreichbar.',
+      });
+    }
+  });
+
+  app.get('/api/download-desktop-app', (_req, res) => {
     try {
       const desktopRoot = path.resolve(__dirname, 'desktop');
       const entries: Array<{ name: string; content: Buffer | string }> = [];
@@ -278,7 +234,6 @@ async function startServer() {
           throw new Error(`Unsafe desktop path: ${relPath}`);
         }
         let content: Buffer | string = fs.readFileSync(fullPath);
-        // Ensure Windows Batch files always use CRLF line endings
         if (relPath.endsWith('.bat')) {
           content = content.toString('utf8').replace(/\r?\n/g, '\r\n');
         }
@@ -288,192 +243,138 @@ async function startServer() {
         });
       }
 
-      const recognitionServerUrl = resolveRecognitionServerUrl(req);
       entries.push({
         name: 'ExileLens-PoE2-Desktop/config.default.json',
-        content: JSON.stringify({ recognitionServerUrl }, null, 2) + '\n',
+        content:
+          JSON.stringify(
+            {
+              updater: {
+                repo: '',
+                branch: 'main',
+                autoUpdateOnPush: true,
+              },
+            },
+            null,
+            2
+          ) + '\n',
       });
 
       const zipBuffer = createZipBuffer(entries);
+      res.status(200);
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader('Content-Disposition', 'attachment; filename="ExileLens-PoE2-Desktop.zip"');
       res.setHeader('Content-Length', String(zipBuffer.length));
-      res.setHeader('Cache-Control', 'no-store');
-      res.send(zipBuffer);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store, no-transform');
+      res.end(zipBuffer);
     } catch (err) {
       console.error('[/api/download-desktop-app] Packaging failed:', err);
-      res.status(500).json({
-        error: 'Desktop-App-Paket konnte nicht erstellt werden.',
-      });
+      res.status(500).json({ error: 'Desktop-App-Paket konnte nicht erstellt werden.' });
     }
   });
 
-  app.get('/api/poe-ninja/leagues', async (req, res) => {
-    try {
-      const force = req.query.force === '1';
-      const result = await getPoeNinjaLeagues(force);
-      res.json(result);
-    } catch (err) {
-      res.status(502).json({
-        error: 'Ligen konnten nicht von poe.ninja geladen werden.',
-        details: (err as Error).message,
+  app.get('/api/download-desktop-exe', (_req, res) => {
+    const exeInfo = getPortableExeInfo();
+    if (!exeInfo.portableExeReady) {
+      res.status(404).json({
+        error: 'Portable .exe ist aktuell nicht gebaut. Nutze das .zip-Paket mit BUILD_EXE.bat.',
       });
+      return;
     }
+
+    res.status(200);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${PORTABLE_EXE_FILENAME}"`);
+    res.setHeader('Content-Length', String(exeInfo.portableExeSizeBytes));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+
+    const stream = fs.createReadStream(PORTABLE_EXE_PATH);
+    stream.on('error', (err) => {
+      console.error('[/api/download-desktop-exe] Stream error:', err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Portable .exe konnte nicht gestreamt werden.' });
+      } else {
+        res.end();
+      }
+    });
+    stream.pipe(res);
   });
 
-  app.get('/api/poe-ninja/prices', async (req, res) => {
+  // Strictly allowlisted read-only preview of Electron Desktop UI files for visual verification
+  app.get('/api/desktop-preview/:file', (req, res) => {
+    const file = String(req.params.file || '');
+    const contentType = PREVIEW_FILE_ALLOWLIST.get(file);
+    if (!contentType) {
+      res.status(404).json({ error: 'Preview-Datei nicht erlaubt.' });
+      return;
+    }
+    const desktopSrcDir = path.resolve(__dirname, 'desktop', 'src');
+    const targetPath = path.resolve(desktopSrcDir, file);
+    if (!targetPath.startsWith(desktopSrcDir + path.sep)) {
+      res.status(400).json({ error: 'Ungültiger Pfad.' });
+      return;
+    }
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(targetPath);
+  });
+
+  // Strictly allowlisted icon proxy (assets.poe.ninja & web.poecdn.com) for Desktop preview & vision testing
+  const iconCache = new Map<string, { buf: Buffer; contentType: string }>();
+  app.get('/api/preview-icon', async (req, res) => {
     try {
-      const rawLeague = typeof req.query.league === 'string' ? req.query.league.trim() : null;
-      if (rawLeague && !ALLOWED_LEAGUE_RE.test(rawLeague)) {
-        res.status(400).json({ error: 'Ungültiger Liga-Name.' });
+      const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        res.status(400).end();
         return;
       }
-      const force = req.query.force === '1';
-      const snapshot = await fetchLivePoeNinjaPrices(rawLeague, force);
-      res.json(snapshot);
-    } catch (err) {
-      res.status(502).json({
-        error: 'Preise konnten nicht von poe.ninja geladen werden.',
-        details: (err as Error).message,
-      });
-    }
-  });
-
-  app.post('/api/recognize', async (req, res) => {
-    try {
-      const { imageBase64, mimeType, hintTabId, league } = req.body as {
-        imageBase64?: string;
-        mimeType?: string;
-        hintTabId?: string;
-        league?: string;
-      };
-
-      if (typeof imageBase64 !== 'string' || imageBase64.length < 32 || imageBase64.length > 7_500_000) {
-        res.status(400).json({ error: 'Ungültige oder fehlende Bilddaten.' });
+      const validPath =
+        (parsed.hostname === 'assets.poe.ninja' && parsed.pathname.startsWith('/poe2/items/')) ||
+        (parsed.hostname === 'web.poecdn.com' && parsed.pathname.startsWith('/gen/image/'));
+      if (parsed.protocol !== 'https:' || !ALLOWED_ICON_HOSTS.has(parsed.hostname) || !validPath) {
+        res.status(400).end();
         return;
       }
-
-      const safeMime =
-        typeof mimeType === 'string' && ALLOWED_MIME_TYPES.has(mimeType) ? mimeType : 'image/png';
-      const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
-
-      if (!ai) {
-        res.status(503).json({
-          error:
-            'Bilderkennungs-Dienst nicht konfiguriert (GEMINI_API_KEY fehlt in den Server-Umgebungsvariablen).',
+      const safeUrl = parsed.toString();
+      const cached = iconCache.get(safeUrl);
+      if (cached) {
+        res.setHeader('Content-Type', cached.contentType);
+        res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+        res.send(cached.buf);
+        return;
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        const upstream = await fetch(safeUrl, {
+          headers: { 'User-Agent': USER_AGENT },
+          signal: controller.signal,
         });
-        return;
+        if (!upstream.ok) {
+          res.status(upstream.status).end();
+          return;
+        }
+        const contentType = upstream.headers.get('content-type') || 'image/webp';
+        if (!contentType.startsWith('image/')) {
+          res.status(415).end();
+          return;
+        }
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        if (iconCache.size < 1200) {
+          iconCache.set(safeUrl, { buf, contentType });
+        }
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+        res.send(buf);
+      } finally {
+        clearTimeout(timer);
       }
-
-      const safeLeague =
-        typeof league === 'string' && ALLOWED_LEAGUE_RE.test(league) ? league : null;
-      const priceSnapshot = await fetchLivePoeNinjaPrices(safeLeague, false);
-      const safeHint =
-        typeof hintTabId === 'string' && VALID_TAB_IDS.has(hintTabId) ? hintTabId : 'auto';
-      const allEntries = Object.values(priceSnapshot.prices);
-      const prioritized =
-        safeHint !== 'auto'
-          ? [
-              ...allEntries.filter((p) => p.tabId === safeHint),
-              ...allEntries.filter((p) => p.tabId !== safeHint),
-            ]
-          : allEntries;
-      const catalogNames = prioritized.map((p) => p.name).slice(0, 420);
-
-      const prompt = [
-        'Analyze this Path of Exile 2 (PoE2) stash tab screenshot region with extreme precision.',
-        'Your job is ZERO-ERROR item identification AND exact stack quantity OCR.',
-        `Active tab hint: ${safeHint}. Detect the actual special tab type from: currency, abyss, jewels, delirium, essence, fragments, ritual, gems.`,
-        'For EVERY occupied item slot visible in the image:',
-        '1. Identify the exact canonical English PoE2 item name (preferring exact matches from the catalog below when applicable).',
-        '2. Read the exact integer stack size number printed in the top-left corner of the icon. If no number is printed, quantity is 1. NEVER confuse 0/O, 1/7, 5/S, 6/8, or misread multi-digit numbers.',
-        '3. Return the tight bounding box of the item slot in percentages (0..100) relative to the image: xPct, yPct, wPct, hPct.',
-        '4. Return a calibrated confidence score between 0 and 1. Use < 0.94 if any digit or icon is partially obscured.',
-        'Known PoE2 catalog items:',
-        catalogNames.join(', '),
-      ].join('\n');
-
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        store: false,
-        generation_config: {
-          thinking_level: 'medium',
-        },
-        input: [
-          {
-            type: 'image',
-            mime_type: safeMime,
-            data: cleanBase64,
-          },
-          {
-            type: 'text',
-            text: prompt,
-          },
-        ],
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              detectedTabId: {
-                type: 'string',
-                description:
-                  'One of currency, abyss, jewels, delirium, essence, fragments, ritual, gems',
-              },
-              items: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    name: { type: 'string' },
-                    quantity: { type: 'integer' },
-                    xPct: { type: 'number' },
-                    yPct: { type: 'number' },
-                    wPct: { type: 'number' },
-                    hPct: { type: 'number' },
-                    confidence: { type: 'number' },
-                  },
-                  required: ['name', 'quantity', 'xPct', 'yPct', 'wPct', 'hPct', 'confidence'],
-                },
-              },
-            },
-            required: ['detectedTabId', 'items'],
-          },
-        },
-      });
-
-      const rawText = interaction.output_text?.trim() ?? '{}';
-      const parsed = JSON.parse(rawText) as {
-        detectedTabId?: string;
-        items?: RawRecognizedItem[];
-      };
-
-      const detectedTabId: SpecialTabId =
-        typeof parsed.detectedTabId === 'string' && VALID_TAB_IDS.has(parsed.detectedTabId)
-          ? (parsed.detectedTabId as SpecialTabId)
-          : safeHint !== 'auto'
-            ? (safeHint as SpecialTabId)
-            : 'currency';
-
-      const reconciled = reconcileRecognizedItems(
-        Array.isArray(parsed.items) ? parsed.items : [],
-        priceSnapshot.prices
-      );
-
-      res.json({
-        detectedTabId,
-        items: reconciled,
-        league: priceSnapshot.league,
-        divineToChaos: priceSnapshot.divineToChaos,
-        scannedAt: new Date().toISOString(),
-      });
-    } catch (err) {
-      console.error('[/api/recognize] Vision error:', err);
-      res.status(502).json({
-        error: 'KI-Item-Erkennung fehlgeschlagen.',
-        details: (err as Error).message,
-      });
+    } catch {
+      res.status(502).end();
     }
   });
 
@@ -492,7 +393,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ExileLens server listening on http://localhost:${PORT}`);
+    console.log(`ExileLens Desktop Release Server listening on http://localhost:${PORT}`);
   });
 }
 

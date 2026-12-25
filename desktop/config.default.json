@@ -1,0 +1,7 @@
+{
+  "updater": {
+    "repo": "",
+    "branch": "main",
+    "autoUpdateOnPush": true
+  }
+}

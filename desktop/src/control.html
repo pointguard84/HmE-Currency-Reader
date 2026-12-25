@@ -2,178 +2,797 @@
 <html lang="de">
   <head>
     <meta charset="UTF-8" />
-    <title>ExileLens — PoE2 Desktop Steuerung</title>
+    <title>ExileLens — Path of Exile 2 Desktop Overlay</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
     <style>
       * { box-sizing: border-box; margin: 0; padding: 0; }
       body {
-        background: #0c0d10;
-        color: #e8e6e1;
-        font-family: system-ui, -apple-system, sans-serif;
-        padding: 20px;
+        background: radial-gradient(circle at 20% 0%, #141722 0%, #090a0d 55%);
+        color: #ebe5d8;
+        font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
+        min-height: 100vh;
+        -webkit-font-smoothing: antialiased;
       }
-      .top {
+
+      .app-frame {
+        max-width: 1200px;
+        margin: 0 auto;
+        padding: 16px 22px 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 13px;
+      }
+
+      /* Top Header — PoE2 Obsidian & Burnished Gold */
+      .topbar {
         display: flex;
         justify-content: space-between;
         align-items: center;
-        padding-bottom: 14px;
-        border-bottom: 1px solid #222632;
-        gap: 16px;
+        gap: 14px;
+        padding-bottom: 12px;
+        border-bottom: 1px solid #242936;
       }
-      h1 { font-size: 18px; color: #f5e6c4; }
-      .sub { font-size: 12px; color: #8e94a6; margin-top: 3px; }
-      .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+      .brand-block {
+        min-width: 0;
+      }
+      .brand-block h1 {
+        font-family: "Cinzel", Georgia, serif;
+        font-size: 19px;
+        font-weight: 700;
+        color: #f3e0b5;
+        letter-spacing: 0.08em;
+      }
+      .brand-meta {
+        margin-top: 2px;
+        font-size: 11.5px;
+        color: #8f96a8;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .actions {
+        display: flex;
+        gap: 6px;
+        flex-wrap: nowrap;
+        align-items: center;
+        flex-shrink: 0;
+      }
       button {
-        padding: 8px 14px;
-        font-size: 12px;
+        padding: 7px 11px;
+        font-family: inherit;
+        font-size: 11.5px;
         font-weight: 600;
-        border-radius: 6px;
-        border: 1px solid #2f3647;
-        background: #171a23;
-        color: #f2ede2;
+        border-radius: 5px;
+        border: 1px solid #2d3445;
+        background: #141822;
+        color: #ece6d9;
         cursor: pointer;
+        white-space: nowrap;
+        transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
       }
-      button:hover { border-color: #c89b3c; }
-      button.primary { background: #c89b3c; color: #0e0f12; border-color: #c89b3c; }
-      button.primary:hover { background: #dcae4d; }
-      .grid {
+      button:hover {
+        border-color: #c89b3c;
+        background: #1a1f2c;
+      }
+      button.primary {
+        background: linear-gradient(180deg, #d7ab4c 0%, #b88a2e 100%);
+        color: #0b0c10;
+        border-color: #e6c271;
+      }
+      button.primary:hover {
+        background: linear-gradient(180deg, #e5bc62 0%, #c89838 100%);
+      }
+      button.danger {
+        color: #d98282;
+        border-color: #46262a;
+        background: #1b1114;
+      }
+      button.danger:hover {
+        border-color: #a63a3a;
+        color: #f4b6b6;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      /* Summary & Status Strip */
+      .kpi-strip {
         display: grid;
-        grid-template-columns: repeat(4, 1fr);
-        gap: 10px;
-        margin-top: 18px;
-      }
-      .card {
-        background: #13151c;
-        border: 1px solid #222632;
-        border-radius: 6px;
-        padding: 12px;
-        cursor: pointer;
-      }
-      .card.active { border-color: #c89b3c; background: #191713; }
-      .card-title { font-size: 12px; color: #d8d5ce; font-weight: 600; }
-      .card-val { font-family: Consolas, monospace; font-size: 15px; color: #e5c07b; font-weight: 700; margin-top: 6px; }
-      .card-meta { font-size: 11px; color: #7a8094; margin-top: 2px; font-family: Consolas, monospace; }
-      .panel {
-        margin-top: 18px;
-        background: #13151c;
-        border: 1px solid #222632;
-        border-radius: 6px;
-        padding: 14px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        flex-wrap: wrap;
+        grid-template-columns: 1.2fr 1fr 1fr 1.2fr;
         gap: 12px;
       }
-      .mono { font-family: Consolas, monospace; font-size: 12px; color: #a6acbc; }
+      .kpi-box {
+        background: #11141c;
+        border: 1px solid #222735;
+        border-radius: 6px;
+        padding: 10px 13px;
+      }
+      .kpi-label {
+        font-size: 11px;
+        color: #888fa2;
+      }
+      .kpi-val {
+        margin-top: 3px;
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 17px;
+        font-weight: 700;
+        color: #e8c67d;
+      }
+      .kpi-val.light { color: #f1ece1; }
+      .kpi-sub {
+        margin-top: 2px;
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 11px;
+        color: #7d8497;
+      }
+
+      .status-line {
+        padding: 8px 13px;
+        border-radius: 5px;
+        background: #10131b;
+        border: 1px solid #232836;
+        font-size: 11.5px;
+        color: #d8d2c5;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+      }
+      .status-line.error {
+        background: #231215;
+        border-color: #7c2d35;
+        color: #f3b5bb;
+      }
+      .mono {
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 11px;
+        color: #8f96a8;
+      }
+
+      /* Main 2-Column Workspace: Special/Quad Tabs + Selected Tab Inspector */
+      .workspace {
+        display: grid;
+        grid-template-columns: 1.45fr 1fr;
+        gap: 14px;
+        align-items: start;
+      }
+
+      .section-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        margin-bottom: 8px;
+      }
+      .section-head h2 {
+        font-family: "Cinzel", Georgia, serif;
+        font-size: 13px;
+        font-weight: 700;
+        color: #e6d6b4;
+        letter-spacing: 0.05em;
+      }
+      .section-head span {
+        font-size: 11px;
+        color: #7e8598;
+      }
+
+      .tabs-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+      }
+      .tab-card {
+        background: #11141c;
+        border: 1px solid #222735;
+        border-radius: 6px;
+        padding: 9px 11px;
+        cursor: pointer;
+        text-align: left;
+        transition: border-color 140ms ease, background 140ms ease;
+      }
+      .tab-card:hover {
+        border-color: #464e63;
+        background: #151924;
+      }
+      .tab-card.active {
+        border-color: #c89b3c;
+        background: linear-gradient(180deg, #1b1812 0%, #13141a 100%);
+      }
+      .tab-title {
+        font-size: 12px;
+        font-weight: 600;
+        color: #efe9dc;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .tab-val {
+        margin-top: 4px;
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 14px;
+        font-weight: 700;
+        color: #e8c67d;
+      }
+      .tab-meta {
+        margin-top: 2px;
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 10px;
+        color: #7b8296;
+      }
+
+      /* Right Panel: Active Tab Sub-Tabs & Items */
+      .inspector {
+        background: #11141c;
+        border: 1px solid #222735;
+        border-radius: 6px;
+        display: flex;
+        flex-direction: column;
+        min-height: 318px;
+        max-height: 334px;
+        overflow: hidden;
+      }
+      .inspector-head {
+        padding: 12px 14px;
+        background: #151822;
+        border-bottom: 1px solid #222735;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+      }
+      .inspector-title {
+        font-family: "Cinzel", Georgia, serif;
+        font-size: 13px;
+        color: #f3e0b5;
+      }
+      .subtab-bar {
+        display: flex;
+        gap: 6px;
+        padding: 8px 14px;
+        background: #0e1017;
+        border-bottom: 1px solid #1e222e;
+        flex-wrap: wrap;
+      }
+      .subtab-btn {
+        padding: 4px 9px;
+        font-size: 11px;
+        border-radius: 4px;
+        border: 1px solid #282e3e;
+        background: #141822;
+        color: #9ba2b5;
+      }
+      .subtab-btn.active {
+        border-color: #c89b3c;
+        background: rgba(200, 155, 60, 0.14);
+        color: #f3dfb0;
+      }
+      .item-list {
+        flex: 1;
+        overflow-y: auto;
+      }
+      .item-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 7px 14px;
+        border-bottom: 1px solid #1a1e29;
+        gap: 8px;
+      }
+      .item-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .item-icon {
+        width: 24px;
+        height: 24px;
+        object-fit: contain;
+        flex-shrink: 0;
+      }
+      .item-name {
+        font-size: 12px;
+        color: #ece6d9;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .item-qty {
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-size: 11px;
+        color: #848b9e;
+      }
+      .item-price {
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 12px;
+        font-weight: 600;
+        color: #e8c67d;
+        white-space: nowrap;
+      }
+      .empty-inspector {
+        padding: 38px 18px;
+        text-align: center;
+        font-size: 12px;
+        color: #80879b;
+        line-height: 1.55;
+      }
+
+      /* Bottom Row: Hotkey/ROI Config & Git Auto-Updater */
+      .config-grid {
+        display: grid;
+        grid-template-columns: 1fr 1.25fr;
+        gap: 16px;
+      }
+      .panel {
+        background: #11141c;
+        border: 1px solid #222735;
+        border-radius: 6px;
+        padding: 14px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .panel-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .hotkey-box {
+        padding: 6px 12px;
+        background: #090a0d;
+        border: 1px solid #c89b3c;
+        border-radius: 4px;
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-size: 12px;
+        font-weight: 700;
+        color: #f3dfb0;
+      }
+      .field-row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      input[type="text"] {
+        background: #0a0c10;
+        border: 1px solid #2b3243;
+        border-radius: 4px;
+        color: #f1ece1;
+        padding: 7px 10px;
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-size: 12px;
+        outline: none;
+      }
+      input[type="text"]:focus {
+        border-color: #c89b3c;
+      }
+      .repo-input { flex: 1; min-width: 170px; }
+      .branch-input { width: 92px; }
+      .check-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 12px;
+        color: #d3cdbf;
+        cursor: pointer;
+      }
+      .update-status {
+        font-size: 11.5px;
+        color: #9ba2b5;
+        line-height: 1.45;
+      }
+      .update-status.ok { color: #54c481; }
+      .update-status.avail { color: #e8c67d; }
+      .update-status.err { color: #e2868e; }
     </style>
   </head>
   <body>
-    <div class="top">
-      <div>
-        <h1>ExileLens · Windows Desktop Overlay</h1>
-        <div class="sub" id="leagueLine">Verbinde mit poe.ninja...</div>
-      </div>
-      <div class="actions">
-        <button class="primary" id="roiBtn">Erfassungsbereich auf Bildschirm wählen</button>
-        <button id="scanBtn">Bereich jetzt scannen</button>
-        <button id="summaryBtn">Top-20 Summary (F9)</button>
-        <button id="refreshBtn">Preise aktualisieren</button>
-      </div>
-    </div>
+    <div class="app-frame">
+      <header class="topbar">
+        <div class="brand-block">
+          <h1>EXILELENS</h1>
+          <div class="brand-meta" id="leagueLine">Verbinde mit poe.ninja...</div>
+        </div>
+        <div class="actions">
+          <button class="primary" id="roiBtn">ROI wählen</button>
+          <button id="scanBtn">Scannen</button>
+          <button id="fileScanBtn">Test-Scan</button>
+          <button id="summaryBtn">Summary ≥ 1 div (F9)</button>
+          <button id="refreshBtn">Preise syncen</button>
+        </div>
+      </header>
 
-    <div class="panel">
-      <div>
-        <div style="font-size:13px;font-weight:600;color:#f2ede2;">Globaler Summary-Hotkey (funktioniert direkt in PoE2)</div>
-        <div class="mono" id="roiInfo" style="margin-top:4px;">ROI: -</div>
-      </div>
-      <div class="actions">
-        <span class="mono" id="hotkeyDisplay" style="padding:7px 12px;background:#0c0d10;border:1px solid #c89b3c;border-radius:4px;color:#f5dfa8;">F9</span>
-        <button id="recordHotkeyBtn">Hotkey ändern</button>
-        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#d8d5ce;margin-left:8px;">
-          <input type="checkbox" id="autoScanCheck" checked />
-          Auto-Scan bei Tab-Wechsel
-        </label>
-      </div>
-    </div>
+      <section class="kpi-strip">
+        <div class="kpi-box">
+          <div class="kpi-label">Gesamtwert (alle Tabs)</div>
+          <div class="kpi-val" id="kpiTotalDiv">0,00 div</div>
+          <div class="kpi-sub" id="kpiTotalTabs">0 Tabs gescannt · Alle Preise in Divine</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Items ≥ 1 Divine</div>
+          <div class="kpi-val" id="kpiOverDivCount">0 Items</div>
+          <div class="kpi-sub" id="kpiOverDivSum">0,00 div in Summe</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">poe.ninja Katalog (Auto-Liga)</div>
+          <div class="kpi-val light" id="kpiCatalogCount">0 Items</div>
+          <div class="kpi-sub" id="kpiCatalogSub">Alle Preise in Divine · 60 min Sync</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Aktiver Erfassungsbereich (ROI)</div>
+          <div class="kpi-val light" id="kpiRoiSize">—</div>
+          <div class="kpi-sub" id="kpiRoiPos">Standard + Quad 24×24 bereit</div>
+        </div>
+      </section>
 
-    <div class="grid" id="tabsGrid"></div>
+      <div class="status-line" id="statusBar">
+        <span id="statusText">Initialisiere lokalen PoE2 Scanner...</span>
+        <span class="mono" id="versionTag">v2.1.0 · 100% Lokal</span>
+      </div>
+
+      <section class="workspace">
+        <div>
+          <div class="section-head">
+            <h2>Special Tabs &amp; Stash (Normal / Quad)</h2>
+            <span>Auto-Save je Tab &amp; Unter-Tab</span>
+          </div>
+          <div class="tabs-grid" id="tabsGrid"></div>
+        </div>
+
+        <aside class="inspector">
+          <div class="inspector-head">
+            <div class="inspector-title" id="inspectorTitle">Currency Tab</div>
+            <button class="danger" id="clearTabBtn" style="padding:4px 9px;font-size:11px;">Tab leeren</button>
+          </div>
+          <div class="subtab-bar" id="subTabBar"></div>
+          <div class="item-list" id="inspectorList"></div>
+        </aside>
+      </section>
+
+      <section class="config-grid">
+        <div class="panel">
+          <div class="section-head" style="margin-bottom:0;">
+            <h2>Overlay &amp; Hotkey</h2>
+            <span>Direkt über PoE2</span>
+          </div>
+          <div class="panel-row">
+            <div>
+              <div style="font-size:12.5px;font-weight:600;color:#efe9dc;">Summary-Hotkey (≥ 1 Divine)</div>
+              <div class="mono" style="margin-top:2px;">Funktioniert global im Spiel (Fenstermodus Vollbild)</div>
+            </div>
+            <div class="actions">
+              <span class="hotkey-box" id="hotkeyDisplay">F9</span>
+              <button id="recordHotkeyBtn">Taste belegen</button>
+            </div>
+          </div>
+          <div class="panel-row">
+            <label class="check-label">
+              <input type="checkbox" id="autoScanCheck" checked />
+              <span>Automatisch scannen &amp; speichern bei Tab- / Unter-Tab-Wechsel</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="section-head" style="margin-bottom:0;">
+            <h2>Git Auto-Updater</h2>
+            <span id="updaterModeTag">GitHub Sync</span>
+          </div>
+          <div class="field-row">
+            <input
+              type="text"
+              id="gitRepoInput"
+              class="repo-input"
+              placeholder="benutzername/exilelens-poe2"
+              aria-label="GitHub Repository"
+            />
+            <input
+              type="text"
+              id="gitBranchInput"
+              class="branch-input"
+              placeholder="main"
+              aria-label="Git Branch"
+            />
+            <button id="saveUpdaterBtn">Speichern</button>
+          </div>
+          <div class="panel-row">
+            <label class="check-label">
+              <input type="checkbox" id="autoUpdateCheck" checked />
+              <span>Beim Start &amp; alle 30 Min automatisch prüfen, laden &amp; installieren</span>
+            </label>
+            <div class="actions">
+              <button id="checkUpdateBtn">Prüfen</button>
+              <button class="primary" id="installUpdateBtn" style="display:none;">Update installieren</button>
+            </div>
+          </div>
+          <div class="update-status" id="updateStatusText">
+            Prüft beim App-Start automatisch auf neue Versionen (Git-Push oder Portable .exe Release) und installiert diese selbstständig.
+          </div>
+        </div>
+      </section>
+    </div>
 
     <script>
       const api = window.exileLensDesktop;
       let recording = false;
+      let lastState = null;
+      let updaterInputsInitialized = false;
 
-      document.getElementById('roiBtn').onclick = () => api.openRoiSelector();
-      document.getElementById('scanBtn').onclick = () => api.triggerScan();
-      document.getElementById('summaryBtn').onclick = () => api.toggleSummary();
-      document.getElementById('refreshBtn').onclick = () => api.refreshPrices();
-      document.getElementById('autoScanCheck').onchange = (e) => api.toggleAutoScan(e.target.checked);
+      if (api) {
+        document.getElementById('roiBtn').onclick = () => api.openRoiSelector();
+        document.getElementById('scanBtn').onclick = () => api.triggerScan();
+        document.getElementById('fileScanBtn').onclick = () => api.scanScreenshotFile();
+        document.getElementById('summaryBtn').onclick = () => api.toggleSummary();
+        document.getElementById('refreshBtn').onclick = () => api.refreshPrices();
+        document.getElementById('autoScanCheck').onchange = (e) => api.toggleAutoScan(e.target.checked);
+        document.getElementById('clearTabBtn').onclick = () => {
+          if (!lastState) return;
+          const tab = lastState.tabsCache?.[lastState.activeTabId];
+          api.clearTab(lastState.activeTabId, tab?.activeSubTab);
+        };
+        document.getElementById('saveUpdaterBtn').onclick = () => {
+          api.saveUpdaterConfig({
+            repo: document.getElementById('gitRepoInput').value,
+            branch: document.getElementById('gitBranchInput').value || 'main',
+            autoUpdateOnPush: document.getElementById('autoUpdateCheck').checked,
+          });
+        };
+        document.getElementById('autoUpdateCheck').onchange = () => {
+          api.saveUpdaterConfig({
+            repo: document.getElementById('gitRepoInput').value,
+            branch: document.getElementById('gitBranchInput').value || 'main',
+            autoUpdateOnPush: document.getElementById('autoUpdateCheck').checked,
+          });
+        };
+        document.getElementById('checkUpdateBtn').onclick = () => api.checkGitUpdate();
+        document.getElementById('installUpdateBtn').onclick = () => api.installGitUpdate();
+      }
 
       const recBtn = document.getElementById('recordHotkeyBtn');
       recBtn.onclick = () => {
         recording = !recording;
-        recBtn.textContent = recording ? 'Taste jetzt drücken...' : 'Hotkey ändern';
+        recBtn.textContent = recording ? 'Taste drücken...' : 'Taste belegen';
       };
 
       window.addEventListener('keydown', async (e) => {
-        if (!recording) return;
+        if (!recording || !api) return;
         e.preventDefault();
+        if (e.key === 'Escape') {
+          recording = false;
+          recBtn.textContent = 'Taste belegen';
+          return;
+        }
         if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
         const parts = [];
         if (e.ctrlKey) parts.push('Control');
         if (e.altKey) parts.push('Alt');
         if (e.shiftKey) parts.push('Shift');
-        const keyName = e.key.length === 1 ? e.key.toUpperCase() : e.key;
-        parts.push(keyName);
-        const accel = parts.join('+');
-        await api.setHotkey(accel);
+        const keyMap = {
+          ' ': 'Space',
+          ArrowUp: 'Up',
+          ArrowDown: 'Down',
+          ArrowLeft: 'Left',
+          ArrowRight: 'Right',
+        };
+        const mapped = keyMap[e.key] || (e.key.length === 1 ? e.key.toUpperCase() : e.key);
+        parts.push(mapped);
+        const res = await api.setHotkey(parts.join('+'));
         recording = false;
-        recBtn.textContent = 'Hotkey ändern';
+        recBtn.textContent = res && !res.ok ? 'Belegt! Erneut' : 'Taste belegen';
       });
 
+      function fmtDiv(divVal, unitMode = false) {
+        if (!Number.isFinite(divVal) || divVal <= 0) return '0,00 div';
+        if (divVal >= 100) return divVal.toFixed(1).replace('.', ',') + ' div';
+        if (divVal >= 1) return divVal.toFixed(2).replace('.', ',') + ' div';
+        if (divVal >= 0.1 || !unitMode) return divVal.toFixed(2).replace('.', ',') + ' div';
+        return divVal.toFixed(3).replace('.', ',') + ' div';
+      }
+
+      function chaosToDiv(chaosVal, divRate) {
+        return Number(chaosVal || 0) / Math.max(1, Number(divRate) || 1);
+      }
+
       function render(state) {
+        if (!state) return;
+        lastState = state;
         const p = state.priceCache || {};
-        const count = Object.keys(p.prices || {}).length;
+        const divRate = Math.max(1, Number(p.divineToChaos) || 1);
+        const sum = state.summary || {
+          grandTotalChaos: 0,
+          grandTotalDivine: 0,
+          overOneDivTotalDivine: 0,
+          overOneDivItems: [],
+          scannedTabCount: 0,
+        };
+        const catalogCount = Object.keys(p.prices || {}).length;
+        const catCount = (p.activeCategories || []).length;
+
         document.getElementById('leagueLine').textContent =
-          `Liga: ${p.league || '-'} · 1 Divine = ${Math.round(p.divineToChaos || 0)} c · ${count} poe.ninja Items` +
+          `Liga: ${p.league || 'Lädt...'} · ${catCount} Kategorien aktiv · Preise in Divine · Stündlicher Sync` +
           (p.offlineFallback ? ' · Offline-Cache aktiv' : '');
+        document.getElementById('versionTag').textContent =
+          `v${state.appVersion || '2.1.0'} · 100% Lokal`;
 
-        document.getElementById('hotkeyDisplay').textContent = state.config.hotkey;
-        document.getElementById('summaryBtn').textContent = `Top-20 Summary (${state.config.hotkey})`;
-        document.getElementById('autoScanCheck').checked = Boolean(state.config.autoScanOnChange);
-        const r = state.config.roi;
-        document.getElementById('roiInfo').textContent =
-          `Erfassungsbereich: X ${r.x}px · Y ${r.y}px · ${r.width} × ${r.height}px` +
-          (state.isScanning ? ' · Analysiere PoE2...' : '');
+        document.getElementById('kpiTotalDiv').textContent = fmtDiv(sum.grandTotalDivine || 0);
+        document.getElementById('kpiTotalTabs').textContent =
+          `${sum.scannedTabCount || 0} Tabs gescannt · ${sum.totalUniqueItemCount || 0} einzigartige Items`;
+        document.getElementById('kpiOverDivCount').textContent =
+          `${(sum.overOneDivItems || []).length} Items`;
+        document.getElementById('kpiOverDivSum').textContent =
+          `${fmtDiv(sum.overOneDivTotalDivine || 0)} in Summe`;
+        document.getElementById('kpiCatalogCount').textContent = `${catalogCount} Items`;
+        document.getElementById('kpiCatalogSub').textContent =
+          `${catCount} Kategorien live · Alle Preise in Divine`;
 
+        const r = state.config?.roi || { x: 0, y: 0, width: 0, height: 0 };
+        document.getElementById('kpiRoiSize').textContent = `${r.width} × ${r.height} px`;
+        document.getElementById('kpiRoiPos').textContent =
+          `X ${r.x} · Y ${r.y}` + (state.isScanning ? ' · Scanne...' : ' · Normal & Quad 24×24');
+
+        const statusBar = document.getElementById('statusBar');
+        statusBar.className = 'status-line' + (state.lastError ? ' error' : '');
+        document.getElementById('statusText').textContent =
+          state.lastError || state.lastScanStatus || 'Bereit.';
+
+        document.getElementById('hotkeyDisplay').textContent = state.config?.hotkey || 'F9';
+        document.getElementById('summaryBtn').textContent =
+          `Summary ≥ 1 div (${state.config?.hotkey || 'F9'})`;
+        document.getElementById('autoScanCheck').checked = Boolean(state.config?.autoScanOnChange);
+
+        // Auto-Updater UI
+        const updCfg = state.config?.updater || {};
+        if (!updaterInputsInitialized) {
+          document.getElementById('gitRepoInput').value = updCfg.repo || '';
+          document.getElementById('gitBranchInput').value = updCfg.branch || 'main';
+          document.getElementById('autoUpdateCheck').checked = updCfg.autoUpdateOnPush !== false;
+          updaterInputsInitialized = true;
+        }
+        const uState = state.updateState || {};
+        document.getElementById('updaterModeTag').textContent =
+          uState.mode === 'portable-exe' ? 'Portable .exe Auto-Sync' : 'GitHub Auto-Sync';
+        const uText = document.getElementById('updateStatusText');
+        uText.textContent = uState.message || 'Auto-Updater bereit.';
+        uText.className =
+          'update-status ' +
+          (uState.status === 'available'
+            ? 'avail'
+            : uState.status === 'up-to-date'
+              ? 'ok'
+              : uState.status === 'error'
+                ? 'err'
+                : '');
+        const installBtn = document.getElementById('installUpdateBtn');
+        installBtn.style.display = uState.hasUpdate ? 'inline-block' : 'none';
+        installBtn.disabled = uState.status === 'updating';
+
+        // Render all 12 Special & Stash Tab cards (always in Divine)
         const grid = document.getElementById('tabsGrid');
         grid.textContent = '';
         for (const def of state.specialTabs || []) {
-          const tab = state.tabsCache[def.id] || { totalChaosValue: 0, itemCount: 0 };
-          const card = document.createElement('div');
-          card.className = 'card' + (state.activeTabId === def.id ? ' active' : '');
-          card.onclick = () => api.selectTab(def.id);
+          const tab = state.tabsCache?.[def.id] || { totalChaosValue: 0, itemCount: 0, subTabs: {} };
+          const subCount = Object.keys(tab.subTabs || {}).length;
+          const card = document.createElement('button');
+          card.type = 'button';
+          card.className = 'tab-card' + (state.activeTabId === def.id ? ' active' : '');
+          card.onclick = () => api && api.selectTab(def.id);
 
           const title = document.createElement('div');
-          title.className = 'card-title';
-          title.textContent = def.label;
+          title.className = 'tab-title';
+          title.textContent = def.shortLabel || def.label;
 
           const val = document.createElement('div');
-          val.className = 'card-val';
-          val.textContent = Math.round(tab.totalChaosValue || 0).toLocaleString('de-DE') + ' c';
+          val.className = 'tab-val';
+          val.textContent = fmtDiv(chaosToDiv(tab.totalChaosValue || 0, divRate));
 
           const meta = document.createElement('div');
-          meta.className = 'card-meta';
-          meta.textContent = `${tab.itemCount || 0} Items · ${tab.lastScannedAt ? 'Gespeichert' : 'Noch leer'}`;
+          meta.className = 'tab-meta';
+          meta.textContent =
+            subCount > 1
+              ? `${tab.itemCount || 0} Items · ${subCount} Unter-Tabs`
+              : `${tab.itemCount || 0} Items · ${tab.lastScannedAt ? 'Gespeichert' : 'Leer'}`;
 
           card.appendChild(title);
           card.appendChild(val);
           card.appendChild(meta);
           grid.appendChild(card);
         }
+
+        // Render Active Tab Inspector & Sub-Tabs (always in Divine)
+        const activeTab = state.tabsCache?.[state.activeTabId];
+        document.getElementById('inspectorTitle').textContent = activeTab?.label || 'Stash Tab';
+
+        const subBar = document.getElementById('subTabBar');
+        subBar.textContent = '';
+        const subKeys = Object.keys(activeTab?.subTabs || {});
+        if (subKeys.length > 0) {
+          for (const sk of subKeys) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'subtab-btn' + (activeTab.activeSubTab === sk ? ' active' : '');
+            const subData = activeTab.subTabs[sk];
+            btn.textContent = `${sk} (${fmtDiv(chaosToDiv(subData?.totalChaosValue || 0, divRate))})`;
+            btn.onclick = () => api && api.selectTab(state.activeTabId, sk);
+            subBar.appendChild(btn);
+          }
+        } else {
+          const hint = document.createElement('span');
+          hint.className = 'mono';
+          hint.textContent = 'Unter-Tabs werden beim Öffnen im Spiel automatisch getrennt gespeichert.';
+          subBar.appendChild(hint);
+        }
+
+        const list = document.getElementById('inspectorList');
+        list.textContent = '';
+        const activeItems = [...(activeTab?.items || [])].sort(
+          (a, b) => (b.totalChaosValue || 0) - (a.totalChaosValue || 0)
+        );
+        if (activeItems.length === 0) {
+          const emp = document.createElement('div');
+          emp.className = 'empty-inspector';
+          emp.textContent =
+            'Noch keine Items in diesem Tab erfasst. Öffne den Tab in Path of Exile 2 oder klicke oben auf „Scannen“.';
+          list.appendChild(emp);
+        } else {
+          for (const it of activeItems) {
+            const row = document.createElement('div');
+            row.className = 'item-row';
+
+            const left = document.createElement('div');
+            left.className = 'item-left';
+            if (it.iconUrl) {
+              const img = document.createElement('img');
+              img.className = 'item-icon';
+              img.src = it.iconUrl;
+              img.alt = it.name;
+              img.referrerPolicy = 'no-referrer';
+              img.onerror = () => {
+                img.remove();
+              };
+              left.appendChild(img);
+            }
+            const nameWrap = document.createElement('div');
+            nameWrap.style.minWidth = '0';
+            const n = document.createElement('div');
+            n.className = 'item-name';
+            n.textContent = it.name;
+            const q = document.createElement('div');
+            q.className = 'item-qty';
+            const unitDiv = chaosToDiv(it.unitChaosValue, divRate);
+            q.textContent = `${it.quantity}× · ${fmtDiv(unitDiv, true)} / Stk`;
+            nameWrap.appendChild(n);
+            nameWrap.appendChild(q);
+            left.appendChild(nameWrap);
+
+            const pr = document.createElement('div');
+            pr.className = 'item-price';
+            pr.textContent = fmtDiv(chaosToDiv(it.totalChaosValue, divRate));
+
+            row.appendChild(left);
+            row.appendChild(pr);
+            list.appendChild(row);
+          }
+        }
       }
 
-      api.onState(render);
-      api.getState().then(render);
+      window.__renderExileLensPreview = render;
+      if (api) {
+        api.onState(render);
+        api.getState().then(render);
+      }
     </script>
   </body>
 </html>

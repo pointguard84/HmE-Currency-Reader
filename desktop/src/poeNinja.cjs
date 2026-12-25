@@ -1,23 +1,76 @@
 'use strict';
 
-const POE_NINJA_USER_AGENT = 'ExileLens-PoE2-Desktop/1.0 (+https://poe.ninja/poe2)';
+const POE_NINJA_USER_AGENT = 'ExileLens-PoE2-Desktop/2.0 (+https://poe.ninja/poe2)';
 const TRUSTED_ICON_HOSTS = new Set(['assets.poe.ninja', 'web.poecdn.com', 'poe.ninja']);
 const ALLOWED_LEAGUE_RE = /^[a-zA-Z0-9 _'-]{1,64}$/;
+const ALLOWED_CATEGORY_RE = /^[a-zA-Z0-9_-]{2,48}$/;
 
-const EXCHANGE_CATEGORIES = [
+/**
+ * Complete Special Tab & Stash Tab taxonomy for Path of Exile 2.
+ * Each Special Tab supports multiple automatic Sub-Tabs (e.g. Runes / Soul Cores / Idols,
+ * Uncut Gems / Lineage Support Gems, Unique Flasks / Charms, Normal 12x12 & Quad 24x24).
+ */
+const SPECIAL_TABS = [
+  { id: 'currency', label: 'Currency Tab', shortLabel: 'Currency', subTabs: ['Standard'] },
+  { id: 'fragments', label: 'Fragments Tab', shortLabel: 'Fragments', subTabs: ['Fragments', 'Pinnacle'] },
+  { id: 'augments', label: 'Augments Tab', shortLabel: 'Augments', subTabs: ['Runes', 'Soul Cores', 'Idols'] },
+  { id: 'gems', label: 'Gems Tab', shortLabel: 'Gems', subTabs: ['Uncut Gems', 'Lineage Gems'] },
+  { id: 'breach', label: 'Breach Tab', shortLabel: 'Breach', subTabs: ['Catalysts & Splinters'] },
+  { id: 'ritual', label: 'Ritual Tab', shortLabel: 'Ritual', subTabs: ['Omens & Audience'] },
+  { id: 'abyss', label: 'Abyss Tab', shortLabel: 'Abyss', subTabs: ['Bones & Currencies'] },
+  { id: 'delirium', label: 'Delirium Tab', shortLabel: 'Delirium', subTabs: ['Emotions & Simulacrum'] },
+  { id: 'essence', label: 'Essence Tab', shortLabel: 'Essence', subTabs: ['Essences'] },
+  { id: 'expedition', label: 'Expedition Tab', shortLabel: 'Expedition', subTabs: ['Artifacts & Coinage'] },
+  { id: 'flask', label: 'Flask & Charm Tab', shortLabel: 'Flask', subTabs: ['Unique Flasks', 'Charms'] },
+  { id: 'stash', label: 'Normal / Quad Stash', shortLabel: 'Stash / Quad', subTabs: ['Normal 12×12', 'Quad 24×24'] },
+];
+
+/** Active poe.ninja PoE2 Exchange overview categories */
+const CORE_EXCHANGE_CATEGORIES = [
   'Currency',
   'Fragments',
-  'Abyss',
-  'Essences',
   'Runes',
   'SoulCores',
-  'Delirium',
-  'Breach',
-  'Ritual',
-  'Expedition',
+  'Idols',
   'UncutGems',
   'LineageSupportGems',
-  'Idols',
+  'Breach',
+  'Ritual',
+  'Abyss',
+  'Delirium',
+  'Essences',
+  'Expedition',
+];
+
+/**
+ * Forward-compatible future-league discovery probes.
+ * Whenever a new PoE2 league adds new exchange tabs on poe.ninja, ExileLens
+ * automatically detects non-empty responses and indexes their icons & prices.
+ */
+const FUTURE_LEAGUE_EXCHANGE_PROBES = [
+  'Talismans',
+  'Catalysts',
+  'Augments',
+  'Socketables',
+  'Tablets',
+  'PrecursorTablets',
+  'Waystones',
+  'Ultimatum',
+  'Incursion',
+  'Sanctum',
+  'Mirage',
+  'Omens',
+  'DistilledEmotions',
+  'Logbooks',
+  'Flasks',
+  'Charms',
+];
+
+/** Active poe.ninja PoE2 Stash Item overview categories (Flasks, Charms, Jewels) */
+const STASH_ITEM_CATEGORIES = [
+  { type: 'UniqueFlasks', tabId: 'flask', subTab: 'Unique Flasks', aspect: 'tall' },
+  { type: 'UniqueCharms', tabId: 'flask', subTab: 'Charms', aspect: 'square' },
+  { type: 'UniqueJewels', tabId: 'stash', subTab: 'Unique Jewels', aspect: 'square' },
 ];
 
 function normalizeKey(name) {
@@ -37,6 +90,42 @@ function sanitizeIconUrl(rawUrl) {
   } catch {
     return undefined;
   }
+}
+
+function mapCategoryToTabId(category, itemName = '') {
+  const c = String(category || '').toLowerCase();
+  const n = String(itemName || '').toLowerCase();
+
+  if (c === 'currency') return { tabId: 'currency', subTab: 'Standard' };
+  if (c === 'fragments' || c === 'tablets' || c === 'precursortablets' || c === 'waystones') {
+    return { tabId: 'fragments', subTab: c === 'fragments' ? 'Fragments' : category };
+  }
+  if (c === 'runes') return { tabId: 'augments', subTab: 'Runes' };
+  if (c === 'soulcores') return { tabId: 'augments', subTab: 'Soul Cores' };
+  if (c === 'idols' || c === 'talismans' || c === 'augments' || c === 'socketables') {
+    return { tabId: 'augments', subTab: c === 'idols' ? 'Idols' : category };
+  }
+  if (c === 'uncutgems') return { tabId: 'gems', subTab: 'Uncut Gems' };
+  if (c === 'lineagesupportgems') return { tabId: 'gems', subTab: 'Lineage Gems' };
+  if (c === 'breach' || c === 'catalysts') return { tabId: 'breach', subTab: 'Catalysts & Splinters' };
+  if (c === 'ritual' || c === 'omens') return { tabId: 'ritual', subTab: 'Omens & Audience' };
+  if (c === 'abyss') return { tabId: 'abyss', subTab: 'Bones & Currencies' };
+  if (c === 'delirium' || c === 'distilledemotions') return { tabId: 'delirium', subTab: 'Emotions & Simulacrum' };
+  if (c === 'essences') return { tabId: 'essence', subTab: 'Essences' };
+  if (c === 'expedition' || c === 'logbooks') return { tabId: 'expedition', subTab: 'Artifacts & Coinage' };
+  if (c === 'uniqueflasks' || c === 'flasks') return { tabId: 'flask', subTab: 'Unique Flasks' };
+  if (c === 'uniquecharms' || c === 'charms') return { tabId: 'flask', subTab: 'Charms' };
+  if (c === 'uniquejewels' || c === 'jewels') return { tabId: 'stash', subTab: 'Unique Jewels' };
+
+  // Fallback heuristics for dynamically discovered future-league items
+  if (n.includes('flask')) return { tabId: 'flask', subTab: 'Unique Flasks' };
+  if (n.includes('charm')) return { tabId: 'flask', subTab: 'Charms' };
+  if (n.includes('essence')) return { tabId: 'essence', subTab: 'Essences' };
+  if (n.includes('catalyst') || n.includes('breach')) return { tabId: 'breach', subTab: 'Catalysts & Splinters' };
+  if (n.includes('omen')) return { tabId: 'ritual', subTab: 'Omens & Audience' };
+  if (n.includes('rune') || n.includes('soul core') || n.includes('idol')) return { tabId: 'augments', subTab: 'Runes' };
+  if (n.includes('gem')) return { tabId: 'gems', subTab: 'Uncut Gems' };
+  return { tabId: 'stash', subTab: category || 'Sonstige' };
 }
 
 async function fetchJson(url, timeoutMs = 9000) {
@@ -75,16 +164,8 @@ function selectActiveLeague(leagues) {
   return (scChallenge || leagues[0]).id || (scChallenge || leagues[0]).name || 'Standard';
 }
 
-function parseOverview(payload, category, fallbackDivineToChaos = 1) {
+function resolvePrimaryToChaos(payload, fallbackDivineToChaos = 1) {
   const lines = Array.isArray(payload?.lines) ? payload.lines : [];
-  const itemsMeta = Array.isArray(payload?.items) ? payload.items : [];
-  const coreItems = Array.isArray(payload?.core?.items) ? payload.core.items : [];
-
-  const metaById = new Map();
-  for (const m of [...coreItems, ...itemsMeta]) {
-    if (m && m.id) metaById.set(m.id, m);
-  }
-
   const primary = String(payload?.core?.primary || 'divine').toLowerCase();
   const rates = payload?.core?.rates || {};
   let primaryToChaos = null;
@@ -111,6 +192,24 @@ function parseOverview(payload, category, fallbackDivineToChaos = 1) {
         ? primaryToChaos / rates.divine
         : fallbackDivineToChaos;
 
+  return {
+    primaryToChaos,
+    divineToChaos: Number(Math.max(1, divineToChaos).toFixed(2)),
+  };
+}
+
+function parseOverview(payload, category, fallbackDivineToChaos = 1) {
+  const lines = Array.isArray(payload?.lines) ? payload.lines : [];
+  const itemsMeta = Array.isArray(payload?.items) ? payload.items : [];
+  const coreItems = Array.isArray(payload?.core?.items) ? payload.core.items : [];
+
+  const metaById = new Map();
+  for (const m of [...coreItems, ...itemsMeta]) {
+    if (m && m.id) metaById.set(m.id, m);
+  }
+
+  const { primaryToChaos, divineToChaos } = resolvePrimaryToChaos(payload, fallbackDivineToChaos);
+
   const entries = [];
   for (const line of lines) {
     const meta = metaById.get(line.id);
@@ -119,10 +218,14 @@ function parseOverview(payload, category, fallbackDivineToChaos = 1) {
       continue;
     }
     const chaosValue = Number((line.primaryValue * primaryToChaos).toFixed(4));
+    const mapped = mapCategoryToTabId(category, name);
     entries.push({
       id: line.id || normalizeKey(name),
       name,
       category,
+      tabId: mapped.tabId,
+      subTab: mapped.subTab,
+      aspect: 'square',
       chaosValue,
       divineValue: Number((chaosValue / Math.max(1, divineToChaos)).toFixed(4)),
       iconUrl: sanitizeIconUrl(meta?.image),
@@ -130,10 +233,42 @@ function parseOverview(payload, category, fallbackDivineToChaos = 1) {
     });
   }
 
-  return { entries, divineToChaos: Number(divineToChaos.toFixed(2)) };
+  return { entries, divineToChaos };
 }
 
-async function fetchPoeNinjaSnapshot(leagueOverride = null) {
+function parseStashItemOverview(payload, descriptor, fallbackDivineToChaos = 1) {
+  const lines = Array.isArray(payload?.lines) ? payload.lines : [];
+  const { primaryToChaos, divineToChaos } = resolvePrimaryToChaos(payload, fallbackDivineToChaos);
+
+  const entries = [];
+  for (const line of lines) {
+    const name = String(line?.name || '').trim();
+    const rawVal =
+      typeof line?.primaryValue === 'number' && Number.isFinite(line.primaryValue)
+        ? line.primaryValue
+        : null;
+    if (!name || rawVal === null) continue;
+    // Prefer non-corrupted / base listing when duplicates share name
+    const chaosValue = Number((rawVal * primaryToChaos).toFixed(4));
+    entries.push({
+      id: String(line.detailsId || line.itemId || normalizeKey(name)),
+      name,
+      category: descriptor.type,
+      tabId: descriptor.tabId,
+      subTab: descriptor.subTab,
+      aspect: descriptor.aspect || 'square',
+      chaosValue,
+      divineValue: Number((chaosValue / Math.max(1, divineToChaos)).toFixed(4)),
+      iconUrl: sanitizeIconUrl(line.icon),
+      change7d: Number((line.sparkLine?.totalChange || 0).toFixed(1)),
+      corrupted: Boolean(line.corrupted),
+    });
+  }
+
+  return { entries, divineToChaos };
+}
+
+async function fetchPoeNinjaSnapshot(leagueOverride = null, options = {}) {
   const leaguesRaw = await fetchJson('https://poe.ninja/poe2/api/economy/leagues');
   const leagues = Array.isArray(leaguesRaw) ? leaguesRaw : [];
   const league =
@@ -142,44 +277,87 @@ async function fetchPoeNinjaSnapshot(leagueOverride = null) {
       : selectActiveLeague(leagues);
 
   const prices = {};
+  const activeCategories = [];
   let divineToChaos = 1;
 
-  // Fetch Currency first for exact Divine -> Chaos rate
+  // 1. Fetch Currency first for exact Divine -> Chaos rate
   const curUrl = `https://poe.ninja/poe2/api/economy/exchange/current/overview?league=${encodeURIComponent(
     league
   )}&type=Currency`;
   const curPayload = await fetchJson(curUrl);
   const curParsed = parseOverview(curPayload, 'Currency', 1);
   if (curParsed.divineToChaos > 0) divineToChaos = curParsed.divineToChaos;
+  if (curParsed.entries.length > 0) activeCategories.push('Currency');
   for (const e of curParsed.entries) prices[normalizeKey(e.name)] = e;
 
-  const rest = EXCHANGE_CATEGORIES.filter((c) => c !== 'Currency');
-  const results = await Promise.allSettled(
-    rest.map(async (cat) => {
+  // 2. Fetch all core exchange categories + dynamic future-league probes in parallel
+  const extraCustom = Array.isArray(options.extraCategories)
+    ? options.extraCategories.filter((c) => typeof c === 'string' && ALLOWED_CATEGORY_RE.test(c))
+    : [];
+  const allExchange = Array.from(
+    new Set([
+      ...CORE_EXCHANGE_CATEGORIES.filter((c) => c !== 'Currency'),
+      ...(options.probeFutureCategories === false ? [] : FUTURE_LEAGUE_EXCHANGE_PROBES),
+      ...extraCustom,
+    ])
+  );
+
+  const exchangeResults = await Promise.allSettled(
+    allExchange.map(async (cat) => {
       const url = `https://poe.ninja/poe2/api/economy/exchange/current/overview?league=${encodeURIComponent(
         league
       )}&type=${encodeURIComponent(cat)}`;
-      const payload = await fetchJson(url);
-      return parseOverview(payload, cat, divineToChaos);
+      const payload = await fetchJson(url, 8000);
+      return { cat, parsed: parseOverview(payload, cat, divineToChaos) };
     })
   );
 
-  for (const r of results) {
-    if (r.status === 'fulfilled') {
-      for (const e of r.value.entries) {
+  for (const r of exchangeResults) {
+    if (r.status === 'fulfilled' && r.value.parsed.entries.length > 0) {
+      activeCategories.push(r.value.cat);
+      for (const e of r.value.parsed.entries) {
         prices[normalizeKey(e.name)] = e;
       }
     }
   }
 
+  // 3. Fetch Stash Item Overviews (UniqueFlasks, UniqueCharms, UniqueJewels)
+  const stashResults = await Promise.allSettled(
+    STASH_ITEM_CATEGORIES.map(async (desc) => {
+      const url = `https://poe.ninja/poe2/api/economy/stash/current/item/overview?league=${encodeURIComponent(
+        league
+      )}&type=${encodeURIComponent(desc.type)}`;
+      const payload = await fetchJson(url, 8000);
+      return { desc, parsed: parseStashItemOverview(payload, desc, divineToChaos) };
+    })
+  );
+
+  for (const r of stashResults) {
+    if (r.status === 'fulfilled' && r.value.parsed.entries.length > 0) {
+      activeCategories.push(r.value.desc.type);
+      for (const e of r.value.parsed.entries) {
+        const key = normalizeKey(e.name);
+        // Do not overwrite higher-priority non-corrupted listing with corrupted duplicate
+        if (prices[key] && !prices[key].corrupted && e.corrupted) continue;
+        prices[key] = e;
+      }
+    }
+  }
+
+  if (divineToChaos <= 1 && prices['divine orb']?.chaosValue > 1) {
+    divineToChaos = Number(prices['divine orb'].chaosValue.toFixed(2));
+  }
+
   if (prices['chaos orb']) {
     prices['chaos orb'].chaosValue = 1;
+    prices['chaos orb'].divineValue = Number((1 / Math.max(1, divineToChaos)).toFixed(6));
   }
 
   return {
     league,
     leagues,
     divineToChaos,
+    activeCategories,
     prices,
     fetchedAt: new Date().toISOString(),
     offlineFallback: false,
@@ -187,10 +365,15 @@ async function fetchPoeNinjaSnapshot(leagueOverride = null) {
 }
 
 module.exports = {
-  EXCHANGE_CATEGORIES,
+  SPECIAL_TABS,
+  CORE_EXCHANGE_CATEGORIES,
+  FUTURE_LEAGUE_EXCHANGE_PROBES,
+  STASH_ITEM_CATEGORIES,
   normalizeKey,
   sanitizeIconUrl,
+  mapCategoryToTabId,
   selectActiveLeague,
   parseOverview,
+  parseStashItemOverview,
   fetchPoeNinjaSnapshot,
 };

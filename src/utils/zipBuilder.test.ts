@@ -12,11 +12,11 @@ describe('zipBuilder', () => {
     assert.equal(crc32(Buffer.from('123456789', 'utf8')), 0xcbf43926);
   });
 
-  it('produces valid PKZIP headers and round-trips deflated entries cleanly', () => {
+  it('produces valid PKZIP headers with directory records and round-trips deflated entries cleanly', () => {
     const sampleText = 'ExileLens PoE2 Overlay '.repeat(40);
     const zip = createZipBuffer([
       { name: 'ExileLens-PoE2/README.md', content: sampleText },
-      { name: 'ExileLens-PoE2/config.default.json', content: JSON.stringify({ recognitionServerUrl: 'https://example.com' }) },
+      { name: 'ExileLens-PoE2/src/config.default.json', content: JSON.stringify({ branch: 'main' }) },
     ]);
 
     // Check local file header signature PK\x03\x04
@@ -24,13 +24,24 @@ describe('zipBuilder', () => {
     // Check End of Central Directory signature PK\x05\x06 at the end (no comment)
     const eocdOffset = zip.length - 22;
     assert.equal(zip.readUInt32LE(eocdOffset), 0x06054b50);
-    assert.equal(zip.readUInt16LE(eocdOffset + 10), 2);
+    // 2 directory entries (ExileLens-PoE2/, ExileLens-PoE2/src/) + 2 files = 4 entries
+    assert.equal(zip.readUInt16LE(eocdOffset + 10), 4);
 
-    // Inflate first entry directly from local header
-    const method = zip.readUInt16LE(8);
-    const compressedSize = zip.readUInt32LE(18);
-    const nameLen = zip.readUInt16LE(26);
-    const dataStart = 30 + nameLen;
+    // First entry is the parent directory record "ExileLens-PoE2/"
+    const dirNameLen = zip.readUInt16LE(26);
+    assert.equal(zip.subarray(30, 30 + dirNameLen).toString('utf8'), 'ExileLens-PoE2/');
+
+    // Second entry is README.md
+    const secondOffset = 30 + dirNameLen;
+    assert.equal(zip.readUInt32LE(secondOffset), 0x04034b50);
+    const method = zip.readUInt16LE(secondOffset + 8);
+    const compressedSize = zip.readUInt32LE(secondOffset + 18);
+    const nameLen = zip.readUInt16LE(secondOffset + 26);
+    assert.equal(
+      zip.subarray(secondOffset + 30, secondOffset + 30 + nameLen).toString('utf8'),
+      'ExileLens-PoE2/README.md'
+    );
+    const dataStart = secondOffset + 30 + nameLen;
     const rawPayload = zip.subarray(dataStart, dataStart + compressedSize);
     const unpacked = method === 8 ? zlib.inflateRawSync(rawPayload) : rawPayload;
     assert.equal(unpacked.toString('utf8'), sampleText);
