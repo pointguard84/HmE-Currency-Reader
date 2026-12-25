@@ -1,6 +1,6 @@
 {
   "updater": {
-    "repo": "",
+    "repo": "pointguard84/HmE-Currency-Reader",
     "branch": "main",
     "autoUpdateOnPush": true
   }

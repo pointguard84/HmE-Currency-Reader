@@ -14,7 +14,7 @@
       html, body {
         width: 100vw;
         height: 100vh;
-        background: rgba(7, 8, 12, 0.48);
+        background: rgba(7, 8, 12, 0.44);
         cursor: crosshair;
         user-select: none;
         overflow: hidden;
@@ -82,6 +82,7 @@
       });
 
       window.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
         dragging = true;
         startX = e.clientX;
         startY = e.clientY;
@@ -108,12 +109,27 @@
       window.addEventListener('mouseup', (e) => {
         if (!dragging) return;
         dragging = false;
-        const x = Math.min(startX, e.clientX);
-        const y = Math.min(startY, e.clientY);
-        const width = Math.abs(e.clientX - startX);
-        const height = Math.abs(e.clientY - startY);
+        const vw = Math.max(1, window.innerWidth);
+        const vh = Math.max(1, window.innerHeight);
+        const x = Math.max(0, Math.min(vw - 1, Math.min(startX, e.clientX)));
+        const y = Math.max(0, Math.min(vh - 1, Math.min(startY, e.clientY)));
+        const width = Math.min(vw - x, Math.abs(e.clientX - startX));
+        const height = Math.min(vh - y, Math.abs(e.clientY - startY));
         if (width >= 60 && height >= 60 && api) {
-          api.saveRoi({ x, y, width, height });
+          // Send BOTH pixel dimensions AND exact normalized 0..1 viewport fractions
+          // so capture & overlay remain pixel-exact at 100%/125%/150%/200% Windows DPI scaling
+          api.saveRoi({
+            x: Math.round(x),
+            y: Math.round(y),
+            width: Math.round(width),
+            height: Math.round(height),
+            nx: x / vw,
+            ny: y / vh,
+            nw: width / vw,
+            nh: height / vh,
+            viewportWidth: vw,
+            viewportHeight: vh,
+          });
         } else if (api) {
           api.cancelRoi();
         }

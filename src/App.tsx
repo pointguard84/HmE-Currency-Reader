@@ -55,14 +55,14 @@ interface DownloadProgressState {
 const FALLBACK_TABS: DesktopTabMeta[] = [
   { id: 'currency', label: 'Currency Tab', shortLabel: 'Currency', subTabs: ['Standard'] },
   { id: 'fragments', label: 'Fragments Tab', shortLabel: 'Fragments', subTabs: ['Fragments', 'Tablets', 'Pinnacle'] },
-  { id: 'augments', label: 'Augments Tab', shortLabel: 'Augments', subTabs: ['Runes', 'Soul Cores', 'Idols'] },
+  { id: 'augments', label: 'Augments Tab', shortLabel: 'Augments', subTabs: ['Runes', 'Warding & Special Runes', 'Soul Cores', 'Idols'] },
   { id: 'gems', label: 'Gems Tab', shortLabel: 'Gems', subTabs: ['Uncut Gems', 'Lineage Gems'] },
   { id: 'breach', label: 'Breach Tab', shortLabel: 'Breach', subTabs: ['Catalysts & Splinters'] },
   { id: 'ritual', label: 'Ritual Tab', shortLabel: 'Ritual', subTabs: ['Omens & Audience'] },
   { id: 'abyss', label: 'Abyss Tab', shortLabel: 'Abyss', subTabs: ['Bones & Currencies'] },
   { id: 'delirium', label: 'Delirium Tab', shortLabel: 'Delirium', subTabs: ['Emotions & Simulacrum'] },
   { id: 'essence', label: 'Essence Tab', shortLabel: 'Essence', subTabs: ['Essences'] },
-  { id: 'expedition', label: 'Expedition Tab', shortLabel: 'Expedition', subTabs: ['Artifacts & Coinage'] },
+  { id: 'expedition', label: 'Expedition Tab', shortLabel: 'Expedition', subTabs: ['Artifacts & Sagas'] },
   { id: 'flask', label: 'Flask & Charm Tab', shortLabel: 'Flask', subTabs: ['Unique Flasks', 'Charms'] },
   { id: 'stash', label: 'Normal / Quad Stash', shortLabel: 'Stash / Quad', subTabs: ['Normal 12×12', 'Quad 24×24'] },
 ];
@@ -216,7 +216,7 @@ export default function App() {
   };
 
   const tabs = status?.tabs && status.tabs.length > 0 ? status.tabs : FALLBACK_TABS;
-  const appVersion = status?.appVersion || '2.2.0';
+  const appVersion = status?.appVersion || '2.3.0';
   const league = status?.league || (loading ? 'Lade Liga…' : 'Standard');
   const totalItems = status?.totalItems ?? 0;
   const exeReady = Boolean(status?.portableExeReady);
@@ -376,8 +376,8 @@ export default function App() {
 
               <div className="font-mono text-xs text-[#8D94A4]">
                 {exeReady
-                  ? `Direkt startbare Windows x64 Portable .exe (ohne Node.js) · alternativ vollständiges .zip (${status?.fileCount || 16} Dateien)`
-                  : `${status?.fileCount || 16} Dateien · Node.js / Electron · Portable .exe per BUILD_EXE.bat`}
+                  ? `Direkt startbare Windows x64 Portable .exe (ohne Node.js) · alternativ vollständiges .zip (${status?.fileCount || 17} Dateien)`
+                  : `${status?.fileCount || 17} Dateien · Node.js / Electron · Portable .exe per BUILD_EXE.bat`}
               </div>
             </div>
 
@@ -430,18 +430,18 @@ export default function App() {
         <section className="grid gap-4 md:grid-cols-4">
           <div className="rounded-xl border border-[#232836] bg-[#11141D] p-5">
             <Monitor className="h-5 w-5 text-[#E8C67D]" />
-            <h3 className="mt-3 text-sm font-semibold text-[#F2DFB4]">Flackerfrei &amp; 1 Hz Auto-Hide</h3>
+            <h3 className="mt-3 text-sm font-semibold text-[#F2DFB4]">Zero-Mouse-Lag &amp; Screenshot-sicher</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-[#9DA4B4]">
-              Prüft 1× pro Sekunde sparsam, ob der Stash offen ist. Bei geschlossenem Tab wird das
-              Overlay ausgeblendet &amp; es läuft kein Scan.
+              Ein einziger Hardware-Hintergrundstream ohne Maus-Forwarding und ohne 1-Hz-DXGI-Hänger.
+              Bleibt bei Screenshots &amp; Snipping Tool sauber sichtbar.
             </p>
           </div>
           <div className="rounded-xl border border-[#232836] bg-[#11141D] p-5">
             <Grid2x2 className="h-5 w-5 text-[#E8C67D]" />
-            <h3 className="mt-3 text-sm font-semibold text-[#F2DFB4]">Auf einer Linie · Alle Tabs</h3>
+            <h3 className="mt-3 text-sm font-semibold text-[#F2DFB4]">DPI-exakt · Alle Tabs &amp; 2×2-Slots</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-[#9DA4B4]">
-              Alle Divine-Einblender liegen sauber auf einer geraden Linie an der Unterkante jedes
-              Items — für alle 11 Special Tabs, Normal &amp; Quad 24×24.
+              Exakte Positionierung bei jeder Windows-Skalierung (100–200%). Erkennt Items in allen
+              Special Tabs, Normal &amp; Quad 24×24 — auch tab-übergreifend.
             </p>
           </div>
           <div className="rounded-xl border border-[#232836] bg-[#11141D] p-5">
@@ -552,9 +552,10 @@ export default function App() {
               </h3>
             </div>
             <p className="mt-3 text-xs leading-relaxed text-[#B2B8C7]">
-              Trage in der Desktop-App dein GitHub-Repository (
-              <code className="font-mono text-[#E8C67D]">benutzer/repo</code>) ein. ExileLens prüft
-              bei jedem App-Start automatisch auf neue Versionen und installiert diese selbstständig:
+              Das Repository{' '}
+              <code className="font-mono text-[#E8C67D]">pointguard84/HmE-Currency-Reader</code> ist
+              bereits fest voreingetragen. ExileLens prüft bei jedem App-Start automatisch auf neue
+              Versionen (wartet still, solange das Repo privat ist) und installiert sie selbstständig:
             </p>
             <ul className="mt-4 space-y-2 text-xs text-[#9DA4B4]">
               <li className="flex items-start gap-2">

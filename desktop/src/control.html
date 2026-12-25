@@ -441,7 +441,7 @@
 
       <div class="status-line" id="statusBar">
         <span id="statusText">Standby — Overlay erscheint automatisch bei geöffnetem Stash.</span>
-        <span class="mono" id="versionTag">v2.2.0 · 100% Lokal</span>
+        <span class="mono" id="versionTag">v2.3.0 · 100% Lokal</span>
       </div>
 
       <section class="workspace">
@@ -497,7 +497,7 @@
               type="text"
               id="gitRepoInput"
               class="repo-input"
-              placeholder="benutzername/exilelens-poe2"
+              placeholder="pointguard84/HmE-Currency-Reader"
               aria-label="GitHub Repository"
             />
             <input
@@ -626,7 +626,7 @@
           `Liga: ${p.league || 'Lädt...'} · ${catCount} Kategorien aktiv · Preise in Divine · Stündlicher Sync` +
           (p.offlineFallback ? ' · Offline-Cache aktiv' : '');
         document.getElementById('versionTag').textContent =
-          `v${state.appVersion || '2.2.0'} · 100% Lokal`;
+          `v${state.appVersion || '2.3.0'} · 100% Lokal`;
 
         document.getElementById('kpiTotalDiv').textContent = fmtDiv(sum.grandTotalDivine || 0);
         document.getElementById('kpiTotalTabs').textContent =

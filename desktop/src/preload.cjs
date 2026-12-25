@@ -15,6 +15,9 @@ contextBridge.exposeInMainWorld('exileLensDesktop', {
   refreshPrices: () => ipcRenderer.invoke('exilelens:refresh-prices'),
   triggerScan: () => ipcRenderer.invoke('exilelens:trigger-scan'),
   scanScreenshotFile: () => ipcRenderer.invoke('exilelens:scan-screenshot-file'),
+  getScreenSourceId: (displayId) => ipcRenderer.invoke('exilelens:get-screen-source-id', displayId),
+  reportStashVisibility: (isOpen) => ipcRenderer.invoke('exilelens:report-stash-visibility', isOpen),
+  setOverlayCaptureMute: (muted) => ipcRenderer.invoke('exilelens:set-overlay-capture-mute', muted),
   fetchIconDataUrl: (url) => ipcRenderer.invoke('exilelens:fetch-icon-dataurl', url),
   ocrDigitsBatch: (crops) => ipcRenderer.invoke('exilelens:ocr-digits-batch', crops),
   commitLocalScan: (result) => ipcRenderer.invoke('exilelens:commit-local-scan', result),
@@ -25,4 +28,5 @@ contextBridge.exposeInMainWorld('exileLensDesktop', {
   installGitUpdate: () => ipcRenderer.invoke('exilelens:install-git-update'),
   onState: (cb) => ipcRenderer.on('exilelens:state', (_evt, state) => cb(state)),
   onRunLocalScan: (cb) => ipcRenderer.on('exilelens:run-local-scan', (_evt, payload) => cb(payload)),
+  onResetWatcher: (cb) => ipcRenderer.on('exilelens:reset-watcher', () => cb()),
 });

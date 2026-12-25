@@ -21,7 +21,6 @@ const {
   normalizeKey,
   computePriceSnapshotHash,
 } = require('./poeNinja.cjs');
-const { detectStashOpenFromThumbnail } = require('./visionCore.cjs');
 const { buildOverOneDivineSummary } = require('./summary.cjs');
 const {
   checkForGitUpdate,
@@ -34,15 +33,12 @@ const {
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.2.0';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.3.0';
   } catch {
-    return '2.2.0';
+    return '2.3.0';
   }
 })();
 
-const WATCHER_THUMB_W = 320;
-const WATCHER_THUMB_H = 180;
-const WATCHER_INTERVAL_MS = 1000; // 1 Hz ultra-lightweight stash open/change check
 const OCR_IDLE_TIMEOUT_MS = 60_000; // Free ~150 MB RAM when idle in background
 
 function getDataPaths() {
@@ -133,25 +129,30 @@ function rollUpTabTotals(tab, divineRateRaw = 1) {
   return tab;
 }
 
+function resolveTargetDisplay(displayId) {
+  const all = screen.getAllDisplays();
+  if (displayId !== undefined && displayId !== null) {
+    const found = all.find((d) => String(d.id) === String(displayId));
+    if (found) return found;
+  }
+  return screen.getPrimaryDisplay();
+}
+
 let paths;
 let config;
 let priceCache;
 let lastPriceHash = '';
 let tabsCache;
+let liveOverlayItems = [];
 let activeTabId = 'currency';
 let overlayEnabled = true;
 let stashOpen = false;
+let overlayCaptureMuted = false;
 let isScanning = false;
-let isWatchingTick = false;
 let scanWatchdogTimer = null;
 let isUpdating = false;
 let lastScanStatus = 'Standby — Overlay erscheint automatisch, sobald dein PoE2 Stash geöffnet ist.';
 let lastError = null;
-
-// Ultra-lightweight 1 Hz watcher signature state
-let lastScannedThumbSig = null;
-let pendingChangeSig = null;
-let stashClosedMissCount = 0;
 
 // Lazy OCR worker with automatic idle memory release
 let ocrWorker = null;
@@ -161,7 +162,7 @@ let ocrIdleTimer = null;
 let updateState = {
   version: PKG_VERSION,
   mode: app.isPackaged ? 'portable-exe' : 'git',
-  status: 'idle', // idle | checking | available | up-to-date | private-wait | updating | error
+  status: 'idle',
   message: 'Auto-Updater bereit — prüft beim Start automatisch auf neue Versionen.',
   hasUpdate: false,
   remoteSha: null,
@@ -171,21 +172,32 @@ let updateState = {
 };
 
 let overlayWin = null;
+let scannerWin = null;
 let summaryWin = null;
 let roiWin = null;
+let roiTargetDisplayId = null;
 let controlWin = null;
 let tray = null;
 
 function buildStatePayload() {
   const divineRate = priceCache?.divineToChaos || 1;
+  const targetDisplay = resolveTargetDisplay(config?.roi?.displayId);
   return {
     appVersion: PKG_VERSION,
     config,
+    displayBounds: {
+      id: targetDisplay.id,
+      ...targetDisplay.bounds,
+      scaleFactor: targetDisplay.scaleFactor || 1,
+    },
     priceCache,
     tabsCache,
+    liveOverlayItems,
     summary: buildOverOneDivineSummary(tabsCache, divineRate),
     activeTabId,
     overlayVisible: overlayEnabled,
+    overlayCaptureMuted,
+    roiSelectorOpen: Boolean(roiWin && !roiWin.isDestroyed()),
     stashOpen,
     isScanning,
     lastScanStatus,
@@ -195,9 +207,11 @@ function buildStatePayload() {
   };
 }
 
-function broadcastState({ includeOverlay = true } = {}) {
+function broadcastState({ includeOverlay = true, includeScanner = true } = {}) {
   const payload = buildStatePayload();
-  const targets = includeOverlay ? [overlayWin, summaryWin, controlWin] : [summaryWin, controlWin];
+  const targets = [summaryWin, controlWin];
+  if (includeOverlay) targets.push(overlayWin);
+  if (includeScanner) targets.push(scannerWin);
   for (const win of targets) {
     if (win && !win.isDestroyed()) {
       win.webContents.send('exilelens:state', payload);
@@ -205,11 +219,19 @@ function broadcastState({ includeOverlay = true } = {}) {
   }
 }
 
+function syncOverlayWindowBounds() {
+  if (!overlayWin || overlayWin.isDestroyed()) return;
+  const disp = resolveTargetDisplay(config?.roi?.displayId);
+  // Explicit setBounds after creation fixes Windows DPI/taskbar offset drift on transparent frameless windows
+  overlayWin.setBounds(disp.bounds, false);
+}
+
 function syncOverlayWindowVisibility() {
   if (!overlayWin || overlayWin.isDestroyed()) return;
-  const shouldShow = Boolean(overlayEnabled && stashOpen);
+  const shouldShow = Boolean(overlayEnabled && stashOpen && !roiWin);
   if (shouldShow) {
     if (!overlayWin.isVisible()) {
+      syncOverlayWindowBounds();
       overlayWin.showInactive();
     }
   } else if (overlayWin.isVisible()) {
@@ -217,36 +239,37 @@ function syncOverlayWindowVisibility() {
   }
 }
 
+function remapItemWithPrices(item, prices, divRate) {
+  const entry = prices[normalizeKey(item.name)];
+  const unitChaos = entry ? entry.chaosValue : item.unitChaosValue || 0;
+  const totalChaos = Number((unitChaos * (item.quantity || 1)).toFixed(2));
+  const unitDivine = Number((unitChaos / divRate).toFixed(4));
+  const totalDivine = Number((totalChaos / divRate).toFixed(4));
+  return {
+    ...item,
+    unitChaosValue: unitChaos,
+    totalChaosValue: totalChaos,
+    unitDivineValue: unitDivine,
+    totalDivineValue: totalDivine,
+    iconUrl: entry?.iconUrl || item.iconUrl,
+  };
+}
+
 function recalculateTabsFromPrices() {
   const prices = priceCache?.prices || {};
   const divRate = Math.max(1, Number(priceCache?.divineToChaos) || 1);
   for (const tab of Object.values(tabsCache)) {
-    const mapItem = (item) => {
-      const entry = prices[normalizeKey(item.name)];
-      const unitChaos = entry ? entry.chaosValue : item.unitChaosValue || 0;
-      const totalChaos = Number((unitChaos * (item.quantity || 1)).toFixed(2));
-      const unitDivine = Number((unitChaos / divRate).toFixed(4));
-      const totalDivine = Number((totalChaos / divRate).toFixed(4));
-      return {
-        ...item,
-        unitChaosValue: unitChaos,
-        totalChaosValue: totalChaos,
-        unitDivineValue: unitDivine,
-        totalDivineValue: totalDivine,
-        iconUrl: entry?.iconUrl || item.iconUrl,
-      };
-    };
-
     if (tab.subTabs && Object.keys(tab.subTabs).length > 0) {
       for (const sub of Object.values(tab.subTabs)) {
         if (!sub) continue;
-        sub.items = (sub.items || []).map(mapItem);
+        sub.items = (sub.items || []).map((i) => remapItemWithPrices(i, prices, divRate));
       }
     } else if (Array.isArray(tab.items)) {
-      tab.items = tab.items.map(mapItem);
+      tab.items = tab.items.map((i) => remapItemWithPrices(i, prices, divRate));
     }
     rollUpTabTotals(tab, divRate);
   }
+  liveOverlayItems = liveOverlayItems.map((i) => remapItemWithPrices(i, prices, divRate));
   writeJsonSafe(paths.tabs, tabsCache);
 }
 
@@ -260,14 +283,13 @@ async function refreshPricesFromPoeNinja() {
     priceCache = snap;
     lastError = null;
 
-    // Only recalculate saved tab values & write to disk when prices actually changed
     if (pricesChanged) {
       lastPriceHash = nextHash;
       writeJsonSafe(paths.prices, priceCache);
       recalculateTabsFromPrices();
-      broadcastState({ includeOverlay: true });
+      broadcastState({ includeOverlay: true, includeScanner: true });
     } else {
-      broadcastState({ includeOverlay: false });
+      broadcastState({ includeOverlay: false, includeScanner: true });
     }
   } catch (err) {
     console.warn('[ExileLens] poe.ninja offline fallback:', err.message);
@@ -276,7 +298,7 @@ async function refreshPricesFromPoeNinja() {
       offlineFallback: true,
       errorMessage: 'Offline-Cache aktiv: poe.ninja aktuell nicht erreichbar.',
     };
-    broadcastState({ includeOverlay: false });
+    broadcastState({ includeOverlay: false, includeScanner: false });
   }
 }
 
@@ -291,7 +313,7 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
       hasUpdate: false,
       message: 'Noch kein GitHub-Repository hinterlegt (Format: benutzername/repo).',
     };
-    broadcastState({ includeOverlay: false });
+    broadcastState({ includeOverlay: false, includeScanner: false });
     return updateState;
   }
 
@@ -302,7 +324,7 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
       ? `Prüfe GitHub Releases (${repo}) auf neue Portable-Version...`
       : `Prüfe GitHub (${repo}@${branch}) auf neue Versionen...`,
   };
-  broadcastState({ includeOverlay: false });
+  broadcastState({ includeOverlay: false, includeScanner: false });
 
   const res = await checkForGitUpdate({
     repo,
@@ -321,7 +343,7 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
       message: `Update-Prüfung fehlgeschlagen: ${res.error}`,
       checkedAt: res.checkedAt,
     };
-    broadcastState({ includeOverlay: false });
+    broadcastState({ includeOverlay: false, includeScanner: false });
     return updateState;
   }
 
@@ -335,7 +357,7 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
       checkedAt: res.checkedAt,
       message: `${repo} noch privat — Auto-Updater startet automatisch, sobald das Repo auf Public steht.`,
     };
-    broadcastState({ includeOverlay: false });
+    broadcastState({ includeOverlay: false, includeScanner: false });
     return updateState;
   }
 
@@ -351,7 +373,7 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
       checkedAt: res.checkedAt,
       message: `Aktuell (${res.shortRemoteSha || 'v' + PKG_VERSION}) · ${res.commitMessage || 'Keine neuere Version'}`,
     };
-    broadcastState({ includeOverlay: false });
+    broadcastState({ includeOverlay: false, includeScanner: false });
     return updateState;
   }
 
@@ -366,7 +388,7 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
     checkedAt: res.checkedAt,
     message: `Neues Update verfügbar (${res.shortRemoteSha}): ${res.commitMessage || 'Neue Version'}`,
   };
-  broadcastState({ includeOverlay: false });
+  broadcastState({ includeOverlay: false, includeScanner: false });
 
   if (autoInstallIfEnabled && config.updater.autoUpdateOnPush !== false) {
     return runGitUpdateInstall();
@@ -389,7 +411,7 @@ async function runGitUpdateInstall() {
         ? `Lade neue Portable .exe von ${repo} herunter & installiere...`
         : `Lade & installiere Update von ${repo}@${branch}...`,
   };
-  broadcastState({ includeOverlay: false });
+  broadcastState({ includeOverlay: false, includeScanner: false });
 
   try {
     if (app.isPackaged) {
@@ -408,7 +430,7 @@ async function runGitUpdateInstall() {
         hasUpdate: false,
         message: 'Neue Portable .exe geladen — aktualisiere & starte ExileLens neu...',
       };
-      broadcastState({ includeOverlay: false });
+      broadcastState({ includeOverlay: false, includeScanner: false });
 
       setTimeout(() => {
         app.isQuitting = true;
@@ -433,7 +455,7 @@ async function runGitUpdateInstall() {
       hasUpdate: false,
       message: `Update (${String(applied.newSha || '').slice(0, 7)}) installiert — starte ExileLens neu...`,
     };
-    broadcastState({ includeOverlay: false });
+    broadcastState({ includeOverlay: false, includeScanner: false });
 
     setTimeout(() => {
       app.relaunch();
@@ -447,7 +469,7 @@ async function runGitUpdateInstall() {
       status: 'error',
       message: `Update fehlgeschlagen: ${err.message}`,
     };
-    broadcastState({ includeOverlay: false });
+    broadcastState({ includeOverlay: false, includeScanner: false });
     return updateState;
   } finally {
     isUpdating = false;
@@ -518,9 +540,10 @@ function beginScanWatchdog() {
   scanWatchdogTimer = setTimeout(() => {
     if (isScanning) {
       isScanning = false;
+      overlayCaptureMuted = false;
       lastError = 'Scan-Zeitüberschreitung (45 s) — bitte erneut versuchen.';
       lastScanStatus = lastError;
-      broadcastState({ includeOverlay: false });
+      broadcastState({ includeOverlay: true, includeScanner: false });
     }
   }, 45000);
 }
@@ -532,198 +555,29 @@ function clearScanWatchdog() {
   }
 }
 
-/**
- * Computes a tiny 16x16 grayscale signature directly from the 320x180 BGRA watcher thumbnail
- * inside the normalized ROI (zero resizing, zero PNG encoding, <0.1 ms).
- */
-function computeRoiSignatureFromThumb(bitmap, thumbW, thumbH, roiNorm) {
-  const rx = Math.max(0, Math.min(thumbW - 2, Math.floor(roiNorm.x * thumbW)));
-  const ry = Math.max(0, Math.min(thumbH - 2, Math.floor(roiNorm.y * thumbH)));
-  const rw = Math.max(2, Math.min(thumbW - rx, Math.ceil(roiNorm.w * thumbW)));
-  const rh = Math.max(2, Math.min(thumbH - ry, Math.ceil(roiNorm.h * thumbH)));
-
-  const sig = new Uint8Array(16 * 16);
-  for (let gy = 0; gy < 16; gy++) {
-    const py = Math.min(thumbH - 1, ry + Math.floor(((gy + 0.5) * rh) / 16));
-    for (let gx = 0; gx < 16; gx++) {
-      const px = Math.min(thumbW - 1, rx + Math.floor(((gx + 0.5) * rw) / 16));
-      const k = (py * thumbW + px) * 4;
-      // BGRA byte order from Electron nativeImage.toBitmap()
-      sig[gy * 16 + gx] = (bitmap[k + 2] * 77 + bitmap[k + 1] * 150 + bitmap[k] * 29) >> 8;
-    }
-  }
-  return sig;
-}
-
-function signatureMeanDiff(a, b) {
-  if (!a || !b || a.length !== b.length) return 255;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff += Math.abs(a[i] - b[i]);
-  }
-  return diff / a.length;
-}
-
-/**
- * Full-resolution ROI screen capture.
- * Because overlayWin uses setContentProtection(true) (WDA_EXCLUDEFROMCAPTURE on Windows),
- * the overlay NEVER needs to hide or change opacity -> ZERO flicker!
- */
-async function captureRoiNativeImage() {
-  const display = screen.getPrimaryDisplay();
-  const sf = display.scaleFactor || 1;
-  const fullW = Math.round(display.bounds.width * sf);
-  const fullH = Math.round(display.bounds.height * sf);
-
-  const sources = await desktopCapturer.getSources({
-    types: ['screen'],
-    thumbnailSize: { width: fullW, height: fullH },
-  });
-  if (!sources || sources.length === 0) {
-    throw new Error('Kein Bildschirm für die Erfassung gefunden.');
-  }
-  const thumb = sources[0].thumbnail;
-  const sz = thumb.getSize();
-  if (!sz.width || !sz.height) {
-    throw new Error('Bildschirmaufnahme lieferte ein leeres Bild.');
-  }
-
-  const scaleX = sz.width / display.bounds.width;
-  const scaleY = sz.height / display.bounds.height;
-  const roi = config.roi;
-  const cx = Math.max(0, Math.min(sz.width - 16, Math.round(roi.x * scaleX)));
-  const cy = Math.max(0, Math.min(sz.height - 16, Math.round(roi.y * scaleY)));
-  const cw = Math.max(16, Math.min(sz.width - cx, Math.round(roi.width * scaleX)));
-  const ch = Math.max(16, Math.min(sz.height - cy, Math.round(roi.height * scaleY)));
-
-  return thumb.crop({ x: cx, y: cy, width: cw, height: ch });
-}
-
-async function triggerLocalDesktopScan({ forceShowOverlay = false } = {}) {
-  if (isScanning || !overlayWin || overlayWin.isDestroyed()) return false;
+function triggerManualLiveScan({ forceShowOverlay = true } = {}) {
+  if (isScanning || !scannerWin || scannerWin.isDestroyed()) return false;
   if (forceShowOverlay) {
     stashOpen = true;
     syncOverlayWindowVisibility();
   }
-
   isScanning = true;
   beginScanWatchdog();
   lastError = null;
   lastScanStatus = 'Erfasse PoE2-Bereich & erkenne Items lokal...';
-  broadcastState({ includeOverlay: false });
+  broadcastState({ includeOverlay: false, includeScanner: false });
 
-  try {
-    const cropped = await captureRoiNativeImage();
-    const dataUrl = 'data:image/png;base64,' + cropped.toPNG().toString('base64');
-    overlayWin.webContents.send('exilelens:run-local-scan', {
-      dataUrl,
-      roi: config.roi,
-    });
-    return true;
-  } catch (err) {
-    isScanning = false;
-    clearScanWatchdog();
-    lastError = `Erfassung fehlgeschlagen: ${err.message}`;
-    lastScanStatus = lastError;
-    broadcastState({ includeOverlay: false });
-    return false;
-  }
-}
-
-/**
- * Ultra-low-overhead 1 Hz watcher:
- * 1. Grabs a tiny 320x180 screen thumbnail (~1-2 ms CPU, zero PNG encoding).
- * 2. Checks whether a PoE2 Stash Tab is actually open inside the ROI.
- * 3. If CLOSED -> hides overlay immediately & does NOT scan (near-0% background usage).
- * 4. If OPEN -> shows overlay without stealing focus and triggers ONE scan only when
- *    the ROI content changed and settled across 1 tick.
- */
-async function watchStashOncePerSecond() {
-  if (isWatchingTick || isScanning || roiWin) return;
-  if (!overlayWin || overlayWin.isDestroyed()) return;
-  if (!overlayEnabled) {
-    if (stashOpen) {
-      stashOpen = false;
-      syncOverlayWindowVisibility();
-    }
-    return;
-  }
-
-  isWatchingTick = true;
-  try {
-    const display = screen.getPrimaryDisplay().bounds;
-    const sources = await desktopCapturer.getSources({
-      types: ['screen'],
-      thumbnailSize: { width: WATCHER_THUMB_W, height: WATCHER_THUMB_H },
-    });
-    if (!sources || sources.length === 0) return;
-
-    const thumb = sources[0].thumbnail;
-    const sz = thumb.getSize();
-    if (!sz.width || !sz.height) return;
-
-    const bitmap = thumb.toBitmap();
-    const roi = config.roi;
-    const roiNorm = {
-      x: Math.max(0, Math.min(0.98, roi.x / Math.max(1, display.width))),
-      y: Math.max(0, Math.min(0.98, roi.y / Math.max(1, display.height))),
-      w: Math.max(0.02, Math.min(1, roi.width / Math.max(1, display.width))),
-      h: Math.max(0.02, Math.min(1, roi.height / Math.max(1, display.height))),
-    };
-
-    const openCheck = detectStashOpenFromThumbnail(bitmap, sz.width, sz.height, roiNorm, 'bgra');
-    const prevOpen = stashOpen;
-
-    if (!openCheck.isOpen) {
-      // Single-tick debounce on close prevents brief tooltip flashes from hiding the overlay
-      stashClosedMissCount++;
-      if (stashOpen && stashClosedMissCount >= 1) {
-        stashOpen = false;
-        pendingChangeSig = null;
-        syncOverlayWindowVisibility();
-        broadcastState({ includeOverlay: true });
-      }
-      return;
-    }
-
-    stashClosedMissCount = 0;
-    if (!prevOpen) {
-      stashOpen = true;
-      syncOverlayWindowVisibility();
-      broadcastState({ includeOverlay: true });
-    } else {
-      syncOverlayWindowVisibility();
-    }
-
-    if (!config.autoScanOnChange) return;
-    if (!priceCache?.prices || Object.keys(priceCache.prices).length === 0) return;
-
-    const curSig = computeRoiSignatureFromThumb(bitmap, sz.width, sz.height, roiNorm);
-    const diffFromScanned = signatureMeanDiff(curSig, lastScannedThumbSig);
-
-    if (diffFromScanned > 10) {
-      if (pendingChangeSig && signatureMeanDiff(curSig, pendingChangeSig) <= 5) {
-        // Screen stabilized after tab/sub-tab switch -> run ONE full-res scan
-        lastScannedThumbSig = curSig;
-        pendingChangeSig = null;
-        await triggerLocalDesktopScan();
-      } else {
-        // First tick of a new tab -> wait 1s so animations settle cleanly
-        pendingChangeSig = curSig;
-      }
-    } else {
-      pendingChangeSig = null;
-    }
-  } catch {
-    // Ignore transient desktopCapturer errors
-  } finally {
-    isWatchingTick = false;
-  }
+  scannerWin.webContents.send('exilelens:run-local-scan', {
+    fromLiveStream: true,
+    forceShowOverlay,
+    roi: config.roi,
+  });
+  return true;
 }
 
 function createOverlayWindow() {
-  const display = screen.getPrimaryDisplay();
-  const { x, y, width, height } = display.bounds;
+  const disp = resolveTargetDisplay(config?.roi?.displayId);
+  const { x, y, width, height } = disp.bounds;
 
   overlayWin = new BrowserWindow({
     x,
@@ -738,7 +592,7 @@ function createOverlayWindow() {
     skipTaskbar: true,
     hasShadow: false,
     alwaysOnTop: true,
-    show: false, // Only shown when 1 Hz watcher confirms PoE2 Stash is open
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -746,14 +600,38 @@ function createOverlayWindow() {
     },
   });
 
-  // Excludes the overlay window from Windows screen capture (WDA_EXCLUDEFROMCAPTURE) -> ZERO flicker!
-  overlayWin.setContentProtection(true);
+  // CRITICAL: Pure WS_EX_TRANSPARENT click-through (NO { forward: true }!)
+  // Passing { forward: true } forces Windows to forward every mouse move through Electron -> causes mouse lag!
+  overlayWin.setIgnoreMouseEvents(true);
+  // CRITICAL: Do NOT call setContentProtection(true) so Windows Snipping Tool & screenshots always capture the overlay cleanly!
   overlayWin.setAlwaysOnTop(true, 'screen-saver');
   overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  overlayWin.setIgnoreMouseEvents(true, { forward: true });
+  overlayWin.setBounds(disp.bounds, false);
   overlayWin.loadFile(path.join(__dirname, 'overlay.html'));
   overlayWin.webContents.on('did-finish-load', () => {
-    broadcastState({ includeOverlay: true });
+    syncOverlayWindowBounds();
+    broadcastState({ includeOverlay: true, includeScanner: false });
+  });
+}
+
+function createScannerWindow() {
+  scannerWin = new BrowserWindow({
+    width: 320,
+    height: 240,
+    show: false,
+    frame: false,
+    skipTaskbar: true,
+    focusable: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    },
+  });
+  scannerWin.loadFile(path.join(__dirname, 'scanner.html'));
+  scannerWin.webContents.on('did-finish-load', () => {
+    broadcastState({ includeOverlay: false, includeScanner: true });
   });
 }
 
@@ -777,7 +655,6 @@ function createSummaryWindow() {
     },
   });
 
-  summaryWin.setContentProtection(true);
   summaryWin.setAlwaysOnTop(true, 'screen-saver');
   summaryWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   summaryWin.loadFile(path.join(__dirname, 'summary.html'));
@@ -789,7 +666,9 @@ function createSummaryWindow() {
     writeJsonSafe(paths.config, config);
   });
 
-  summaryWin.webContents.on('did-finish-load', () => broadcastState({ includeOverlay: false }));
+  summaryWin.webContents.on('did-finish-load', () =>
+    broadcastState({ includeOverlay: false, includeScanner: false })
+  );
 }
 
 function toggleSummaryWindow() {
@@ -799,7 +678,7 @@ function toggleSummaryWindow() {
   } else {
     summaryWin.show();
     summaryWin.focus();
-    broadcastState({ includeOverlay: false });
+    broadcastState({ includeOverlay: false, includeScanner: false });
   }
 }
 
@@ -808,8 +687,14 @@ function openRoiSelectorWindow() {
     roiWin.focus();
     return;
   }
-  const display = screen.getPrimaryDisplay();
-  const { x, y, width, height } = display.bounds;
+  const disp = resolveTargetDisplay(config?.roi?.displayId);
+  roiTargetDisplayId = disp.id;
+  const { x, y, width, height } = disp.bounds;
+
+  // Hide overlay while drawing new ROI so user sees the clean PoE2 stash frame
+  if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible()) {
+    overlayWin.hide();
+  }
 
   roiWin = new BrowserWindow({
     x,
@@ -818,6 +703,8 @@ function openRoiSelectorWindow() {
     height,
     transparent: true,
     frame: false,
+    resizable: false,
+    movable: false,
     alwaysOnTop: true,
     skipTaskbar: true,
     webPreferences: {
@@ -827,9 +714,14 @@ function openRoiSelectorWindow() {
     },
   });
   roiWin.setAlwaysOnTop(true, 'screen-saver');
+  roiWin.setBounds(disp.bounds, false);
   roiWin.loadFile(path.join(__dirname, 'roi-selector.html'));
+  broadcastState({ includeOverlay: false, includeScanner: true });
+
   roiWin.on('closed', () => {
     roiWin = null;
+    syncOverlayWindowVisibility();
+    broadcastState({ includeOverlay: true, includeScanner: true });
   });
 }
 
@@ -854,7 +746,9 @@ function createControlWindow() {
   });
   controlWin.setMenuBarVisibility(false);
   controlWin.loadFile(path.join(__dirname, 'control.html'));
-  controlWin.webContents.on('did-finish-load', () => broadcastState({ includeOverlay: false }));
+  controlWin.webContents.on('did-finish-load', () =>
+    broadcastState({ includeOverlay: false, includeScanner: false })
+  );
   controlWin.on('close', (e) => {
     if (!app.isQuitting) {
       e.preventDefault();
@@ -877,14 +771,14 @@ function createSystemTray() {
       { label: 'Steuerung öffnen', click: () => createControlWindow() },
       { label: `Summary ≥ 1 div (${config.hotkey})`, click: () => toggleSummaryWindow() },
       { label: 'Erfassungsbereich (ROI) wählen', click: () => openRoiSelectorWindow() },
-      { label: 'Bereich jetzt scannen', click: () => triggerLocalDesktopScan({ forceShowOverlay: true }) },
+      { label: 'Bereich jetzt scannen', click: () => triggerManualLiveScan({ forceShowOverlay: true }) },
       { type: 'separator' },
       {
         label: overlayEnabled ? 'Overlay pausieren' : 'Overlay aktivieren',
         click: () => {
           overlayEnabled = !overlayEnabled;
           syncOverlayWindowVisibility();
-          broadcastState({ includeOverlay: true });
+          broadcastState({ includeOverlay: true, includeScanner: true });
           tray.setContextMenu(buildMenu());
         },
       },
@@ -906,26 +800,40 @@ function createSystemTray() {
 
 app.whenReady().then(async () => {
   paths = getDataPaths();
-  const display = screen.getPrimaryDisplay().bounds;
+  const primary = screen.getPrimaryDisplay();
+  const display = primary.bounds;
 
   const defaultUpdater = readJsonSafe(path.join(APP_DIR, 'config.default.json'), {});
   const savedConfig = readJsonSafe(paths.config, {});
   const autoDetectedRepo = detectGitHubRepoFromLocalGitConfig(APP_DIR);
   const resolvedDefaultRepo = defaultUpdater?.updater?.repo || autoDetectedRepo || '';
 
+  const defaultRoi = {
+    x: Math.round(display.width * 0.02),
+    y: Math.round(display.height * 0.12),
+    width: Math.round(display.width * 0.34),
+    height: Math.round(display.height * 0.68),
+    nx: 0.02,
+    ny: 0.12,
+    nw: 0.34,
+    nh: 0.68,
+    displayId: primary.id,
+    displayWidth: display.width,
+    displayHeight: display.height,
+  };
+
   config = {
-    roi: {
-      x: Math.round(display.width * 0.02),
-      y: Math.round(display.height * 0.12),
-      width: Math.round(display.width * 0.34),
-      height: Math.round(display.height * 0.68),
-    },
+    roi: defaultRoi,
     hotkey: 'F9',
     summaryPosition: { x: Math.max(40, display.width - 510), y: 90 },
     autoScanOnChange: true,
     leagueOverride: null,
     extraCategories: [],
     ...savedConfig,
+    roi: {
+      ...defaultRoi,
+      ...(savedConfig?.roi || {}),
+    },
     updater: {
       repo: savedConfig?.updater?.repo || resolvedDefaultRepo,
       branch: savedConfig?.updater?.branch || defaultUpdater?.updater?.branch || 'main',
@@ -936,6 +844,22 @@ app.whenReady().then(async () => {
       installedSha: savedConfig?.updater?.installedSha || null,
     },
   };
+
+  // Backfill normalized fractions for older saved configs
+  if (
+    !Number.isFinite(config.roi.nx) ||
+    !Number.isFinite(config.roi.nw) ||
+    config.roi.nw <= 0.02
+  ) {
+    const disp = resolveTargetDisplay(config.roi.displayId);
+    config.roi.nx = config.roi.x / Math.max(1, disp.bounds.width);
+    config.roi.ny = config.roi.y / Math.max(1, disp.bounds.height);
+    config.roi.nw = config.roi.width / Math.max(1, disp.bounds.width);
+    config.roi.nh = config.roi.height / Math.max(1, disp.bounds.height);
+    config.roi.displayId = disp.id;
+    config.roi.displayWidth = disp.bounds.width;
+    config.roi.displayHeight = disp.bounds.height;
+  }
 
   priceCache = readJsonSafe(paths.prices, {
     league: 'Lädt...',
@@ -957,18 +881,23 @@ app.whenReady().then(async () => {
   }
 
   createOverlayWindow();
+  createScannerWindow();
   createSummaryWindow();
   createControlWindow();
   createSystemTray();
   registerSummaryHotkey(config.hotkey);
+
+  screen.on('display-metrics-changed', () => {
+    syncOverlayWindowBounds();
+    broadcastState({ includeOverlay: true, includeScanner: true });
+  });
 
   // Automatic update check & installation IMMEDIATELY on startup
   runGitUpdateCheck({ autoInstallIfEnabled: true }).catch(() => {});
   setInterval(() => runGitUpdateCheck({ autoInstallIfEnabled: true }), 30 * 60 * 1000);
 
   await refreshPricesFromPoeNinja();
-  setInterval(refreshPricesFromPoeNinja, 60 * 60 * 1000); // Hourly poe.ninja refresh
-  setInterval(watchStashOncePerSecond, WATCHER_INTERVAL_MS); // 1 Hz ultra-lightweight stash open/change check
+  setInterval(refreshPricesFromPoeNinja, 60 * 60 * 1000);
 });
 
 app.on('will-quit', async () => {
@@ -986,6 +915,48 @@ app.on('will-quit', async () => {
 // IPC Handlers
 ipcMain.handle('exilelens:get-state', () => buildStatePayload());
 
+ipcMain.handle('exilelens:get-screen-source-id', async (_evt, displayId) => {
+  try {
+    // Called ONCE when scanner initializes or display changes (NEVER polled on a timer!)
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: 1, height: 1 },
+    });
+    if (!sources || sources.length === 0) return null;
+    if (displayId !== undefined && displayId !== null) {
+      const matched = sources.find((s) => String(s.display_id) === String(displayId));
+      if (matched) return matched.id;
+    }
+    return sources[0].id;
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('exilelens:report-stash-visibility', (_evt, isOpen) => {
+  const next = Boolean(isOpen);
+  if (stashOpen !== next) {
+    stashOpen = next;
+    if (!next) {
+      overlayCaptureMuted = false;
+    }
+    syncOverlayWindowVisibility();
+    broadcastState({ includeOverlay: true, includeScanner: false });
+  }
+  return stashOpen;
+});
+
+ipcMain.handle('exilelens:set-overlay-capture-mute', (_evt, muted) => {
+  const next = Boolean(muted);
+  if (overlayCaptureMuted !== next) {
+    overlayCaptureMuted = next;
+    if (overlayWin && !overlayWin.isDestroyed()) {
+      overlayWin.webContents.send('exilelens:state', buildStatePayload());
+    }
+  }
+  return overlayCaptureMuted;
+});
+
 ipcMain.handle('exilelens:open-roi-selector', () => {
   openRoiSelectorWindow();
   return true;
@@ -993,19 +964,36 @@ ipcMain.handle('exilelens:open-roi-selector', () => {
 
 ipcMain.handle('exilelens:save-roi', (_evt, rect) => {
   if (rect && rect.width >= 60 && rect.height >= 60) {
+    const disp = resolveTargetDisplay(roiTargetDisplayId ?? config?.roi?.displayId);
+    const vw = Math.max(1, Number(rect.viewportWidth) || disp.bounds.width);
+    const vh = Math.max(1, Number(rect.viewportHeight) || disp.bounds.height);
+    const nx = Number.isFinite(rect.nx) ? rect.nx : rect.x / vw;
+    const ny = Number.isFinite(rect.ny) ? rect.ny : rect.y / vh;
+    const nw = Number.isFinite(rect.nw) ? rect.nw : rect.width / vw;
+    const nh = Number.isFinite(rect.nh) ? rect.nh : rect.height / vh;
+
     config.roi = {
       x: Math.round(rect.x),
       y: Math.round(rect.y),
       width: Math.round(rect.width),
       height: Math.round(rect.height),
+      nx: Math.max(0, Math.min(0.98, nx)),
+      ny: Math.max(0, Math.min(0.98, ny)),
+      nw: Math.max(0.02, Math.min(1, nw)),
+      nh: Math.max(0.02, Math.min(1, nh)),
+      displayId: disp.id,
+      displayWidth: disp.bounds.width,
+      displayHeight: disp.bounds.height,
     };
-    lastScannedThumbSig = null;
-    pendingChangeSig = null;
+    liveOverlayItems = [];
     writeJsonSafe(paths.config, config);
-    broadcastState({ includeOverlay: true });
+    syncOverlayWindowBounds();
+    if (scannerWin && !scannerWin.isDestroyed()) {
+      scannerWin.webContents.send('exilelens:reset-watcher');
+    }
+    broadcastState({ includeOverlay: true, includeScanner: true });
   }
   if (roiWin && !roiWin.isDestroyed()) roiWin.close();
-  setTimeout(() => watchStashOncePerSecond(), 250);
   return config.roi;
 });
 
@@ -1016,7 +1004,7 @@ ipcMain.handle('exilelens:cancel-roi', () => {
 
 ipcMain.handle('exilelens:set-hotkey', (_evt, accelerator) => {
   const ok = registerSummaryHotkey(accelerator);
-  broadcastState({ includeOverlay: false });
+  broadcastState({ includeOverlay: false, includeScanner: false });
   return { ok, hotkey: config.hotkey };
 });
 
@@ -1037,7 +1025,8 @@ ipcMain.handle('exilelens:select-tab', (_evt, tabId, subTabKey) => {
       tabsCache[tabId].activeSubTab = subTabKey;
       rollUpTabTotals(tabsCache[tabId], priceCache?.divineToChaos || 1);
     }
-    broadcastState({ includeOverlay: true });
+    // Selecting a tab in the Control Panel inspects saved values without overwriting live game overlay
+    broadcastState({ includeOverlay: false, includeScanner: false });
   }
   return activeTabId;
 });
@@ -1045,7 +1034,7 @@ ipcMain.handle('exilelens:select-tab', (_evt, tabId, subTabKey) => {
 ipcMain.handle('exilelens:toggle-autoscan', (_evt, enabled) => {
   config.autoScanOnChange = Boolean(enabled);
   writeJsonSafe(paths.config, config);
-  broadcastState({ includeOverlay: false });
+  broadcastState({ includeOverlay: false, includeScanner: true });
   return config.autoScanOnChange;
 });
 
@@ -1054,10 +1043,10 @@ ipcMain.handle('exilelens:refresh-prices', async () => {
   return true;
 });
 
-ipcMain.handle('exilelens:trigger-scan', () => triggerLocalDesktopScan({ forceShowOverlay: true }));
+ipcMain.handle('exilelens:trigger-scan', () => triggerManualLiveScan({ forceShowOverlay: true }));
 
 ipcMain.handle('exilelens:scan-screenshot-file', async () => {
-  if (isScanning || !overlayWin || overlayWin.isDestroyed()) return false;
+  if (isScanning || !scannerWin || scannerWin.isDestroyed()) return false;
   const pick = await dialog.showOpenDialog(controlWin || undefined, {
     title: 'PoE2 Stash-Screenshot zum Scannen wählen',
     properties: ['openFile'],
@@ -1076,9 +1065,11 @@ ipcMain.handle('exilelens:scan-screenshot-file', async () => {
   beginScanWatchdog();
   lastError = null;
   lastScanStatus = `Scanne Screenshot lokal (${path.basename(filePath)})...`;
-  broadcastState({ includeOverlay: false });
+  broadcastState({ includeOverlay: false, includeScanner: false });
 
-  overlayWin.webContents.send('exilelens:run-local-scan', {
+  scannerWin.webContents.send('exilelens:run-local-scan', {
+    fromLiveStream: false,
+    forceShowOverlay: false,
     dataUrl,
     roi: config.roi,
   });
@@ -1121,7 +1112,7 @@ ipcMain.handle('exilelens:fetch-icon-dataurl', async (_evt, rawUrl) => {
       const timer = setTimeout(() => controller.abort(), 9000);
       try {
         const res = await fetch(safeUrl, {
-          headers: { 'User-Agent': 'ExileLens-PoE2-Desktop/2.2 (+https://poe.ninja/poe2)' },
+          headers: { 'User-Agent': 'ExileLens-PoE2-Desktop/2.3 (+https://poe.ninja/poe2)' },
           signal: controller.signal,
         });
         if (res.ok) {
@@ -1175,22 +1166,26 @@ ipcMain.handle('exilelens:ocr-digits-batch', async (_evt, crops) => {
 
 ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
   isScanning = false;
+  overlayCaptureMuted = false;
   clearScanWatchdog();
+
   if (!result || !result.ok) {
     lastError = result?.error || 'Lokale Erkennung fehlgeschlagen.';
     lastScanStatus = lastError;
-    broadcastState({ includeOverlay: false });
+    broadcastState({ includeOverlay: true, includeScanner: false });
     return false;
   }
 
   const items = Array.isArray(result.items) ? result.items : [];
   if (items.length === 0) {
-    // Never overwrite previously saved tab values when a scan returns 0 items
+    // Clear live overlay so stale tags from the previous tab never float over an empty tab,
+    // while keeping ALL saved tab totals in tabsCache intact!
+    liveOverlayItems = [];
     lastError = null;
     lastScanStatus =
       result.message ||
-      'Keine belegten PoE2-Stash-Slots im ROI erkannt. Gespeicherte Werte bleiben erhalten.';
-    broadcastState({ includeOverlay: false });
+      'Aktueller Tab ist leer — Overlay bereinigt, gespeicherte Tab-Werte bleiben erhalten.';
+    broadcastState({ includeOverlay: true, includeScanner: false });
     return true;
   }
 
@@ -1213,6 +1208,11 @@ ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
   rollUpTabTotals(tab, divRate);
 
   activeTabId = tabId;
+  liveOverlayItems = items;
+  if (result.forceShowOverlay) {
+    stashOpen = true;
+    syncOverlayWindowVisibility();
+  }
   writeJsonSafe(paths.tabs, tabsCache);
 
   const sec = ((result.durationMs || 0) / 1000).toFixed(1).replace('.', ',');
@@ -1220,15 +1220,14 @@ ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
   const subSuffix = subTabKey !== 'Standard' ? ` · ${subTabKey}` : '';
   lastError = null;
   lastScanStatus = `${tab.label}${subSuffix}: ${items.length} Items (${subDivTotal.toFixed(2).replace('.', ',')} div) in ${sec} s · gespeichert`;
-  broadcastState({ includeOverlay: true });
+  broadcastState({ includeOverlay: true, includeScanner: false });
   return true;
 });
 
 ipcMain.handle('exilelens:report-scan-status', (_evt, status) => {
   if (typeof status === 'string') {
     lastScanStatus = status;
-    // Never poke overlayWin on status text changes (prevents any redraw churn)
-    broadcastState({ includeOverlay: false });
+    broadcastState({ includeOverlay: false, includeScanner: false });
   }
   return true;
 });
@@ -1248,8 +1247,9 @@ ipcMain.handle('exilelens:clear-tab', (_evt, tabId, subTabKey) => {
     tabsCache[tabId].lastScannedAt = null;
     rollUpTabTotals(tabsCache[tabId], divRate);
   }
+  if (activeTabId === tabId) liveOverlayItems = [];
   writeJsonSafe(paths.tabs, tabsCache);
-  broadcastState({ includeOverlay: true });
+  broadcastState({ includeOverlay: true, includeScanner: false });
   return true;
 });
 
@@ -1267,14 +1267,14 @@ ipcMain.handle('exilelens:save-updater-config', async (_evt, payload) => {
       autoUpdateOnPush,
     };
     writeJsonSafe(paths.config, config);
-    broadcastState({ includeOverlay: false });
+    broadcastState({ includeOverlay: false, includeScanner: false });
     return { ok: true };
   }
 
   const valid = validateGitConfig(repoRaw, branchRaw);
   if (!valid.ok) {
     updateState = { ...updateState, status: 'error', message: valid.error };
-    broadcastState({ includeOverlay: false });
+    broadcastState({ includeOverlay: false, includeScanner: false });
     return { ok: false, error: valid.error };
   }
 
@@ -1285,7 +1285,7 @@ ipcMain.handle('exilelens:save-updater-config', async (_evt, payload) => {
     autoUpdateOnPush,
   };
   writeJsonSafe(paths.config, config);
-  broadcastState({ includeOverlay: false });
+  broadcastState({ includeOverlay: false, includeScanner: false });
   await runGitUpdateCheck({ autoInstallIfEnabled: autoUpdateOnPush });
   return { ok: true };
 });

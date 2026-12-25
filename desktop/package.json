@@ -1,7 +1,7 @@
 {
   "name": "exilelens-poe2-overlay",
-  "version": "2.2.0",
-  "description": "Path of Exile 2 Native Windows Desktop Overlay (flackerfrei, 1 Hz Stash-Erkennung, alle 11 Special Tabs + Normal/Quad, Divine-Preise auf einer Linie, Startup Auto-Updater).",
+  "version": "2.3.0",
+  "description": "Path of Exile 2 Native Windows Desktop Overlay (Zero-Mouse-Lag Hintergrund-Stream, Screenshot-sicher, DPI-genau, alle 11 Special Tabs + Normal/Quad, Divine-Preise auf einer Linie, Startup Auto-Updater).",
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",

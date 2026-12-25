@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <title>ExileLens Background Vision Worker</title>
+  </head>
+  <body>
+    <video id="captureVideo" muted playsinline autoplay style="display:none;"></video>
+    <script src="./visionCore.cjs"></script>
+    <script src="./poe2Vision.js"></script>
+    <script>
+      /**
+       * Hidden zero-stutter capture & vision worker window.
+       * Uses ONE persistent low-FPS hardware desktop MediaStream (getUserMedia) opened once per display,
+       * eliminating repeated desktopCapturer.getSources() calls that stall Windows DWM / mouse input.
+       */
+      const api = window.exileLensDesktop;
+      const vision = window.ExileLensVision;
+      const vc = window.ExileLensVisionCore;
+      const videoEl = document.getElementById('captureVideo');
+
+      let currentState = null;
+      let activeStream = null;
+      let activeDisplayId = null;
+      let iconsPrewarmedKey = '';
+      let isScanning = false;
+      let isTickRunning = false;
+
+      // Lightweight 1 Hz ROI change & stash-open state
+      let lastScannedSig = null;
+      let lastPostOverlaySig = null;
+      let pendingChangeSig = null;
+      let awaitPostPaintSig = false;
+      let closedMissCount = 0;
+      let reportedStashOpen = false;
+
+      const watchCanvas = document.createElement('canvas');
+      watchCanvas.width = 160;
+      watchCanvas.height = 160;
+      const watchCtx = watchCanvas.getContext('2d', { willReadFrequently: true });
+
+      const scanCanvas = document.createElement('canvas');
+      const scanCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
+
+      function getNormalizedRoi(state) {
+        const roi = state?.config?.roi;
+        if (!roi) return { nx: 0.02, ny: 0.12, nw: 0.34, nh: 0.68 };
+        if (
+          Number.isFinite(roi.nx) &&
+          Number.isFinite(roi.ny) &&
+          Number.isFinite(roi.nw) &&
+          Number.isFinite(roi.nh) &&
+          roi.nw > 0.02 &&
+          roi.nh > 0.02
+        ) {
+          return {
+            nx: Math.max(0, Math.min(0.98, roi.nx)),
+            ny: Math.max(0, Math.min(0.98, roi.ny)),
+            nw: Math.max(0.02, Math.min(1, roi.nw)),
+            nh: Math.max(0.02, Math.min(1, roi.nh)),
+          };
+        }
+        const dw = Math.max(1, roi.displayWidth || state?.displayBounds?.width || 1920);
+        const dh = Math.max(1, roi.displayHeight || state?.displayBounds?.height || 1080);
+        return {
+          nx: Math.max(0, Math.min(0.98, (roi.x || 0) / dw)),
+          ny: Math.max(0, Math.min(0.98, (roi.y || 0) / dh)),
+          nw: Math.max(0.02, Math.min(1, (roi.width || 600) / dw)),
+          nh: Math.max(0.02, Math.min(1, (roi.height || 600) / dh)),
+        };
+      }
+
+      function computeSignature16(rgba, w, h) {
+        const sig = new Uint8Array(16 * 16);
+        for (let gy = 0; gy < 16; gy++) {
+          const py = Math.min(h - 1, Math.floor(((gy + 0.5) * h) / 16));
+          for (let gx = 0; gx < 16; gx++) {
+            const px = Math.min(w - 1, Math.floor(((gx + 0.5) * w) / 16));
+            const k = (py * w + px) * 4;
+            sig[gy * 16 + gx] = (rgba[k] * 77 + rgba[k + 1] * 150 + rgba[k + 2] * 29) >> 8;
+          }
+        }
+        return sig;
+      }
+
+      function sigMeanDiff(a, b) {
+        if (!a || !b || a.length !== b.length) return 255;
+        let diff = 0;
+        for (let i = 0; i < a.length; i++) diff += Math.abs(a[i] - b[i]);
+        return diff / a.length;
+      }
+
+      function stopStream() {
+        if (activeStream) {
+          for (const t of activeStream.getTracks()) {
+            try {
+              t.stop();
+            } catch {}
+          }
+          activeStream = null;
+        }
+        videoEl.srcObject = null;
+      }
+
+      async function ensureDesktopStream() {
+        const targetDisplayId = currentState?.config?.roi?.displayId ?? currentState?.displayBounds?.id ?? null;
+        if (activeStream && activeStream.active && activeDisplayId === targetDisplayId && videoEl.videoWidth > 0) {
+          return true;
+        }
+        stopStream();
+        try {
+          const sourceId = await api.getScreenSourceId(targetDisplayId);
+          if (!sourceId) return false;
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: {
+              mandatory: {
+                chromeMediaSource: 'desktop',
+                chromeMediaSourceId: sourceId,
+                maxFrameRate: 4,
+              },
+            },
+          });
+          activeStream = stream;
+          activeDisplayId = targetDisplayId;
+          videoEl.srcObject = stream;
+          await new Promise((resolve) => {
+            if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) return resolve();
+            const onReady = () => {
+              videoEl.removeEventListener('loadeddata', onReady);
+              resolve();
+            };
+            videoEl.addEventListener('loadeddata', onReady, { once: true });
+            setTimeout(resolve, 1500);
+          });
+          try {
+            await videoEl.play();
+          } catch {}
+          return videoEl.videoWidth > 0;
+        } catch {
+          return false;
+        }
+      }
+
+      function captureRoiToScanCanvas(norm) {
+        const vw = videoEl.videoWidth;
+        const vh = videoEl.videoHeight;
+        if (!vw || !vh) return null;
+        const sx = Math.max(0, Math.min(vw - 16, Math.round(norm.nx * vw)));
+        const sy = Math.max(0, Math.min(vh - 16, Math.round(norm.ny * vh)));
+        const sw = Math.max(16, Math.min(vw - sx, Math.round(norm.nw * vw)));
+        const sh = Math.max(16, Math.min(vh - sy, Math.round(norm.nh * vh)));
+        scanCanvas.width = sw;
+        scanCanvas.height = sh;
+        scanCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, sw, sh);
+        return scanCanvas;
+      }
+
+      async function prewarmIconsIfReady() {
+        const prices = currentState?.priceCache?.prices;
+        if (!prices) return;
+        const count = Object.keys(prices).length;
+        const key = `${currentState.priceCache.league || ''}:${count}`;
+        if (count === 0 || iconsPrewarmedKey === key) return;
+        iconsPrewarmedKey = key;
+        api.reportScanStatus(`Lade ${count} offizielle PoE2 Item-Icons in den lokalen Cache...`);
+        try {
+          await vision.ensureTemplates(currentState.priceCache, api, (done, total) => {
+            if (done % 120 === 0 || done === total) {
+              api.reportScanStatus(`Lokaler Icon-Cache: ${done}/${total} offizielle PoE2 Icons bereit.`);
+            }
+          });
+        } catch {
+          iconsPrewarmedKey = '';
+        }
+      }
+
+      async function runScanFromLiveVideo({ forceShowOverlay = false, clearOverlayFirst = true } = {}) {
+        if (isScanning || !currentState) return;
+        isScanning = true;
+        try {
+          const ok = await ensureDesktopStream();
+          if (!ok) {
+            await api.commitLocalScan({
+              ok: false,
+              error: 'Bildschirm-Stream nicht verfügbar. Bitte PoE2 im Fenstermodus Vollbild ausführen.',
+            });
+            return;
+          }
+
+          if (clearOverlayFirst) {
+            await api.setOverlayCaptureMute(true);
+            // Wait one short 4fps frame interval so the live stream captures an unobstructed PoE2 frame
+            await new Promise((r) => setTimeout(r, 280));
+          }
+
+          const norm = getNormalizedRoi(currentState);
+          const canvas = captureRoiToScanCanvas(norm);
+          if (!canvas) {
+            await api.setOverlayCaptureMute(false);
+            await api.commitLocalScan({ ok: false, error: 'Leeres Frame vom Bildschirm-Stream.' });
+            return;
+          }
+
+          // Record clean pre-overlay signature
+          watchCtx.drawImage(canvas, 0, 0, 160, 160);
+          lastScannedSig = computeSignature16(watchCtx.getImageData(0, 0, 160, 160).data, 160, 160);
+
+          const result = await vision.scanRoiImageLocally(
+            canvas,
+            currentState.config.roi,
+            currentState.priceCache,
+            currentState.activeTabId || 'currency',
+            api
+          );
+          result.forceShowOverlay = Boolean(forceShowOverlay);
+          await api.commitLocalScan(result);
+          awaitPostPaintSig = true;
+        } catch (err) {
+          await api.setOverlayCaptureMute(false);
+          await api.commitLocalScan({ ok: false, error: err?.message || 'Scan-Fehler' });
+        } finally {
+          isScanning = false;
+        }
+      }
+
+      async function watchStashTick() {
+        if (isTickRunning || isScanning || !currentState) return;
+        if (currentState.roiSelectorOpen) return;
+        if (currentState.overlayVisible === false) {
+          if (reportedStashOpen) {
+            reportedStashOpen = false;
+            await api.reportStashVisibility(false);
+          }
+          return;
+        }
+
+        isTickRunning = true;
+        try {
+          const ok = await ensureDesktopStream();
+          if (!ok) return;
+
+          const vw = videoEl.videoWidth;
+          const vh = videoEl.videoHeight;
+          const norm = getNormalizedRoi(currentState);
+          const sx = Math.max(0, Math.min(vw - 8, Math.round(norm.nx * vw)));
+          const sy = Math.max(0, Math.min(vh - 8, Math.round(norm.ny * vh)));
+          const sw = Math.max(8, Math.min(vw - sx, Math.round(norm.nw * vw)));
+          const sh = Math.max(8, Math.min(vh - sy, Math.round(norm.nh * vh)));
+
+          watchCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, 160, 160);
+          const rgba = watchCtx.getImageData(0, 0, 160, 160).data;
+          const openCheck = vc.detectStashOpenFromThumbnail(
+            rgba,
+            160,
+            160,
+            { x: 0, y: 0, w: 1, h: 1 },
+            'rgba'
+          );
+
+          if (!openCheck.isOpen) {
+            // 2-tick (2 second) hysteresis prevents Snipping Tool or brief tooltip flashes from hiding overlay
+            closedMissCount++;
+            if (reportedStashOpen && closedMissCount >= 2) {
+              reportedStashOpen = false;
+              pendingChangeSig = null;
+              await api.reportStashVisibility(false);
+            }
+            return;
+          }
+
+          closedMissCount = 0;
+          if (!reportedStashOpen) {
+            reportedStashOpen = true;
+            await api.reportStashVisibility(true);
+          }
+
+          if (!currentState.config?.autoScanOnChange) return;
+          if (!currentState.priceCache?.prices || Object.keys(currentState.priceCache.prices).length === 0) {
+            return;
+          }
+
+          const curSig = computeSignature16(rgba, 160, 160);
+          if (awaitPostPaintSig) {
+            // Capture signature right after our overlay tags painted so our own tags NEVER trigger a loop
+            lastPostOverlaySig = curSig;
+            awaitPostPaintSig = false;
+            pendingChangeSig = null;
+            return;
+          }
+
+          const diffClean = sigMeanDiff(curSig, lastScannedSig);
+          const diffPost = lastPostOverlaySig ? sigMeanDiff(curSig, lastPostOverlaySig) : diffClean;
+          const effectiveDiff = Math.min(diffClean, diffPost);
+
+          if (effectiveDiff > 10) {
+            if (pendingChangeSig && sigMeanDiff(curSig, pendingChangeSig) <= 4.5) {
+              // Tab settled after switch -> already muted stale tags on tick 1 -> grab pristine frame immediately!
+              pendingChangeSig = null;
+              await runScanFromLiveVideo({ forceShowOverlay: false, clearOverlayFirst: false });
+            } else {
+              // First tick of a new tab -> immediately clear stale tags from previous tab and wait 1s to settle
+              pendingChangeSig = curSig;
+              await api.setOverlayCaptureMute(true);
+            }
+          } else {
+            pendingChangeSig = null;
+          }
+        } catch {
+          // Ignore transient video frame errors
+        } finally {
+          isTickRunning = false;
+        }
+      }
+
+      if (api) {
+        api.onRunLocalScan(async (payload) => {
+          if (payload?.fromLiveStream) {
+            await runScanFromLiveVideo({
+              forceShowOverlay: Boolean(payload.forceShowOverlay),
+              clearOverlayFirst: true,
+            });
+            return;
+          }
+          // File-based Test-Scan (dataUrl)
+          if (isScanning) return;
+          isScanning = true;
+          try {
+            const result = await vision.scanRoiImageLocally(
+              payload.dataUrl,
+              payload.roi,
+              currentState?.priceCache,
+              currentState?.activeTabId || 'currency',
+              api
+            );
+            result.forceShowOverlay = Boolean(payload.forceShowOverlay);
+            await api.commitLocalScan(result);
+          } catch (err) {
+            await api.commitLocalScan({ ok: false, error: err?.message || 'Scan-Fehler' });
+          } finally {
+            isScanning = false;
+          }
+        });
+
+        api.onResetWatcher(() => {
+          lastScannedSig = null;
+          lastPostOverlaySig = null;
+          pendingChangeSig = null;
+          awaitPostPaintSig = false;
+          closedMissCount = 0;
+        });
+
+        api.onState((state) => {
+          const prevDisp = currentState?.config?.roi?.displayId;
+          currentState = state;
+          if (prevDisp !== undefined && prevDisp !== state?.config?.roi?.displayId) {
+            stopStream();
+          }
+          prewarmIconsIfReady();
+        });
+
+        api.getState().then((s) => {
+          currentState = s;
+          prewarmIconsIfReady();
+          ensureDesktopStream().catch(() => {});
+        });
+
+        // 1 Hz ultra-low-overhead watcher on already-open hardware stream (zero desktopCapturer polling!)
+        setInterval(watchStashTick, 1000);
+      }
+    </script>
+  </body>
+</html>

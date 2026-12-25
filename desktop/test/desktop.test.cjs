@@ -135,7 +135,11 @@ test('poeNinja: selects active softcore challenge league over Standard/HC/SSF', 
 test('poeNinja: maps all 11 special tabs, sub-tabs, and future-league items accurately', () => {
   assert.deepEqual(poeNinja.mapCategoryToTabId('Currency'), { tabId: 'currency', subTab: 'Standard' });
   assert.deepEqual(poeNinja.mapCategoryToTabId('Fragments'), { tabId: 'fragments', subTab: 'Fragments' });
-  assert.deepEqual(poeNinja.mapCategoryToTabId('Runes'), { tabId: 'augments', subTab: 'Runes' });
+  assert.deepEqual(poeNinja.mapCategoryToTabId('Runes', 'Iron Rune'), { tabId: 'augments', subTab: 'Runes' });
+  assert.deepEqual(poeNinja.mapCategoryToTabId('Runes', 'Greater Rune of Warding'), {
+    tabId: 'augments',
+    subTab: 'Warding & Special Runes',
+  });
   assert.deepEqual(poeNinja.mapCategoryToTabId('SoulCores'), { tabId: 'augments', subTab: 'Soul Cores' });
   assert.deepEqual(poeNinja.mapCategoryToTabId('Idols'), { tabId: 'augments', subTab: 'Idols' });
   assert.deepEqual(poeNinja.mapCategoryToTabId('UncutGems'), { tabId: 'gems', subTab: 'Uncut Gems' });
@@ -145,7 +149,11 @@ test('poeNinja: maps all 11 special tabs, sub-tabs, and future-league items accu
   assert.deepEqual(poeNinja.mapCategoryToTabId('Abyss'), { tabId: 'abyss', subTab: 'Bones & Currencies' });
   assert.deepEqual(poeNinja.mapCategoryToTabId('Delirium'), { tabId: 'delirium', subTab: 'Emotions & Simulacrum' });
   assert.deepEqual(poeNinja.mapCategoryToTabId('Essences'), { tabId: 'essence', subTab: 'Essences' });
-  assert.deepEqual(poeNinja.mapCategoryToTabId('Expedition'), { tabId: 'expedition', subTab: 'Artifacts & Coinage' });
+  assert.deepEqual(poeNinja.mapCategoryToTabId('Expedition'), { tabId: 'expedition', subTab: 'Artifacts & Sagas' });
+  assert.deepEqual(poeNinja.mapCategoryToTabId('Fragments', "Medved's Saga"), {
+    tabId: 'expedition',
+    subTab: 'Artifacts & Sagas',
+  });
   assert.deepEqual(poeNinja.mapCategoryToTabId('UniqueFlasks'), { tabId: 'flask', subTab: 'Unique Flasks' });
   assert.deepEqual(poeNinja.mapCategoryToTabId('UniqueCharms'), { tabId: 'flask', subTab: 'Charms' });
   assert.deepEqual(poeNinja.mapCategoryToTabId('UniqueJewels'), { tabId: 'stash', subTab: 'Unique Jewels' });
@@ -498,20 +506,57 @@ test('visionCore: alignSlotRowBaselines snaps all items in a row onto ONE exact 
   assert.equal(slots[4].bottomY, 191);
 });
 
-test('visionCore: Pass 2 detects bright/chromatic items in non-blue dark-framed Special Tabs (Abyss/Essence/Ritual)', () => {
+test('visionCore: rejects cool stone wallpaper & blue ghost silhouettes, detects authentic indigo slots & 2x2 Fragment slots', () => {
   const w = 700;
   const h = 700;
-  const rgba = createCanvasBuffer(w, h, [20, 22, 26, 255]); // Dark stone tab backing
+  // Cool slate-blue PoE2 Augments/Expedition stone wallpaper (must NOT trigger occupied slots!)
+  const rgba = createCanvasBuffer(w, h, [32, 42, 48, 255]);
 
-  // Paint 4 dark-obsidian framed slots (NOT blue!) with vivid Abyss/Essence/Ritual/Breach icons
-  paintSlot(rgba, w, h, 40, 40, 56, 56, [12, 14, 18], [95, 225, 130]);   // Abyss green
-  paintSlot(rgba, w, h, 120, 40, 56, 56, [12, 14, 18], [195, 90, 235]);  // Breach purple
-  paintSlot(rgba, w, h, 200, 40, 56, 56, [12, 14, 18], [235, 95, 95]);   // Ritual crimson
-  paintSlot(rgba, w, h, 280, 40, 56, 56, [12, 14, 18], [95, 195, 240]);  // Essence cyan
+  // Empty Augments slot with dim blue ghost rune in center (dark black corners, no indigo perimeter -> MUST be ignored!)
+  paintSlot(rgba, w, h, 40, 200, 68, 68, [10, 12, 16], [18, 26, 56]);
+
+  // 3 authentic indigo-backed 1x1 Special Tab slots (68x68)
+  paintSlot(rgba, w, h, 40, 40, 68, 68, [14, 18, 46], [95, 225, 130]);
+  paintSlot(rgba, w, h, 130, 40, 68, 68, [14, 18, 46], [195, 90, 235]);
+  paintSlot(rgba, w, h, 220, 40, 68, 68, [14, 18, 46], [235, 95, 95]);
+
+  // 1 isolated large 2x2 Fragment slot (142x142, no internal grid seam -> MUST stay intact as isLarge2x2!)
+  paintSlot(rgba, w, h, 350, 200, 142, 142, [14, 18, 46], [210, 165, 110]);
 
   const det = visionCore.detectOccupiedSlotsFromRgba(rgba, w, h);
+  assert.equal(det.isQuadTab, false);
   assert.equal(det.slots.length, 4);
-  assert.ok(det.slots.every((s) => s.bottomY === det.slots[0].bottomY));
+  const largeSlots = det.slots.filter((s) => s.isLarge2x2 === true);
+  assert.equal(largeSlots.length, 1);
+  assert.ok(largeSlots[0].w >= 130 && largeSlots[0].h >= 130);
+  // First 3 slots share exact row baseline
+  assert.equal(det.slots[0].bottomY, det.slots[1].bottomY);
+  assert.equal(det.slots[1].bottomY, det.slots[2].bottomY);
+});
+
+test('visionCore: detects empty Normal/Quad Stash grid as open while rejecting pure black screen', () => {
+  const tw = 320;
+  const th = 180;
+  const roiNorm = { x: 0.02, y: 0.1, w: 0.35, h: 0.78 };
+
+  // Empty PoE2 Normal/Quad Stash: dark slot interior (12,13,15) with thin 1px dark-bronze grid lines (24,25,28)
+  const emptyGrid = createCanvasBuffer(tw, th, [12, 13, 15, 255]);
+  for (let y = 18; y < 158; y++) {
+    for (let x = 6; x < 118; x++) {
+      if ((x - 6) % 9 === 0 || (y - 18) % 9 === 0) {
+        const k = (y * tw + x) * 4;
+        emptyGrid[k] = 24;
+        emptyGrid[k + 1] = 25;
+        emptyGrid[k + 2] = 28;
+        emptyGrid[k + 3] = 255;
+      }
+    }
+  }
+  assert.equal(visionCore.detectStashOpenFromThumbnail(emptyGrid, tw, th, roiNorm, 'rgba').isOpen, true);
+
+  // Pure pitch-black loading screen -> MUST be closed!
+  const blackScreen = createCanvasBuffer(tw, th, [0, 0, 0, 255]);
+  assert.equal(visionCore.detectStashOpenFromThumbnail(blackScreen, tw, th, roiNorm, 'rgba').isOpen, false);
 });
 
 test('visionCore: detects PoE2 stash open vs closed from 320x180 thumbnail (both RGBA and Windows BGRA)', () => {
@@ -591,5 +636,23 @@ test('updater: handles private GitHub repo (HTTP 404/403) gracefully without err
   assert.equal(gitRes.ok, true);
   assert.equal(gitRes.hasUpdate, false);
   assert.equal(gitRes.privateRepo, true);
+
+  const defaultCfg = require('../config.default.json');
+  assert.equal(defaultCfg.updater.repo, 'pointguard84/HmE-Currency-Reader');
+  assert.equal(updater.validateGitConfig(defaultCfg.updater.repo, defaultCfg.updater.branch).ok, true);
 });
+
+test('v2.3.0 architecture: zero-mouse-lag (no forward:true, no 1Hz desktopCapturer polling) & screenshot-safe (no setContentProtection(true))', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.cjs'), 'utf8');
+  const mainCode = mainSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  const scannerPath = path.join(__dirname, '..', 'src', 'scanner.html');
+
+  assert.equal(fs.existsSync(scannerPath), true, 'scanner.html must exist for persistent low-overhead desktop capture');
+  assert.equal(/forward\s*:\s*true/.test(mainCode), false, 'overlay must NEVER use setIgnoreMouseEvents(..., { forward: true })');
+  assert.equal(/setContentProtection\s*\(\s*true\s*\)/.test(mainCode), false, 'overlay/summary must NEVER enable WDA_EXCLUDEFROMCAPTURE so screenshots work');
+  assert.equal(updater.resolveUpdatableRelativePath('repo-main/desktop/src/scanner.html'), 'src/scanner.html');
+});
+
 

@@ -45,7 +45,7 @@ const {
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
-const USER_AGENT = 'ExileLens-PoE2-Desktop-Portal/2.2 (+https://poe.ninja/poe2)';
+const USER_AGENT = 'ExileLens-PoE2-Desktop-Portal/2.3 (+https://poe.ninja/poe2)';
 
 const DESKTOP_APP_ALLOWLIST = [
   'package.json',
@@ -61,6 +61,7 @@ const DESKTOP_APP_ALLOWLIST = [
   'src/summary.cjs',
   'src/updater.cjs',
   'src/overlay.html',
+  'src/scanner.html',
   'src/roi-selector.html',
   'src/summary.html',
   'src/control.html',
@@ -70,6 +71,7 @@ const PREVIEW_FILE_ALLOWLIST = new Map<string, string>([
   ['control.html', 'text/html; charset=utf-8'],
   ['summary.html', 'text/html; charset=utf-8'],
   ['overlay.html', 'text/html; charset=utf-8'],
+  ['scanner.html', 'text/html; charset=utf-8'],
   ['roi-selector.html', 'text/html; charset=utf-8'],
   ['visionCore.cjs', 'application/javascript; charset=utf-8'],
   ['poe2Vision.js', 'application/javascript; charset=utf-8'],

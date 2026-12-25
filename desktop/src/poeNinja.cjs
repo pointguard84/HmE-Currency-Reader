@@ -101,10 +101,18 @@ function mapCategoryToTabId(category, itemName = '') {
   if (c === 'uniquetablets' || c === 'tablets' || c === 'precursortablets') {
     return { tabId: 'fragments', subTab: 'Tablets' };
   }
+  if (n.endsWith("'s saga") || n.includes('expedition') || n.includes('logbook')) {
+    return { tabId: 'expedition', subTab: 'Artifacts & Sagas' };
+  }
   if (c === 'fragments' || c === 'waystones') {
     return { tabId: 'fragments', subTab: c === 'fragments' ? 'Fragments' : category };
   }
-  if (c === 'runes') return { tabId: 'augments', subTab: 'Runes' };
+  if (c === 'runes') {
+    if (n.includes('warding rune') || n.includes('aldur') || n.includes('rune of ')) {
+      return { tabId: 'augments', subTab: 'Warding & Special Runes' };
+    }
+    return { tabId: 'augments', subTab: 'Runes' };
+  }
   if (c === 'soulcores') return { tabId: 'augments', subTab: 'Soul Cores' };
   if (c === 'idols' || c === 'talismans' || c === 'augments' || c === 'socketables') {
     return { tabId: 'augments', subTab: c === 'idols' ? 'Idols' : category };
@@ -116,7 +124,7 @@ function mapCategoryToTabId(category, itemName = '') {
   if (c === 'abyss') return { tabId: 'abyss', subTab: 'Bones & Currencies' };
   if (c === 'delirium' || c === 'distilledemotions') return { tabId: 'delirium', subTab: 'Emotions & Simulacrum' };
   if (c === 'essences') return { tabId: 'essence', subTab: 'Essences' };
-  if (c === 'expedition' || c === 'logbooks') return { tabId: 'expedition', subTab: 'Artifacts & Coinage' };
+  if (c === 'expedition' || c === 'logbooks') return { tabId: 'expedition', subTab: 'Artifacts & Sagas' };
   if (c === 'uniqueflasks' || c === 'flasks') return { tabId: 'flask', subTab: 'Unique Flasks' };
   if (c === 'uniquecharms' || c === 'charms') return { tabId: 'flask', subTab: 'Charms' };
   if (c === 'uniquejewels' || c === 'jewels') return { tabId: 'stash', subTab: 'Unique Jewels' };

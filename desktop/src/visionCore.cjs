@@ -3,10 +3,10 @@
 /**
  * Pure, deterministic PoE2 Stash Vision Core (UMD: shared by Electron Renderer & Node tests).
  * Covers:
- * - All 11 Special Tabs + all Sub-Tabs (Currency, Fragments/Tablets, Augments, Gems, Breach,
- *   Ritual, Abyss, Delirium, Essence, Expedition, Flask & Charms)
+ * - All 11 Special Tabs + all Sub-Tabs (Currency, Fragments/Tablets/Trials, Augments 1-5,
+ *   Gems, Breach, Ritual, Abyss, Delirium, Essence, Expedition, Flask & Charms)
  * - Normal 12x12 Stash Tabs & Double-Sized Quad 24x24 Stash Tabs (small half-size icons)
- * - Tall 1x2 Flask slots while filtering out 2x3/2x4 gear crafting slots
+ * - Single 1x1, large 2x2 (Fragments/Breach/Expedition), and tall 1x2 Flask slots
  * - Horizontal row baseline alignment (all price tags sit on one straight bottom line)
  * - Ultra-fast 1 Hz Stash-Open detector for flicker-free zero-idle-scan overlay visibility
  */
@@ -20,10 +20,21 @@
   }
 })(typeof window !== 'undefined' ? window : globalThis, function buildVisionCore() {
   /**
-   * Detects PoE2 occupied-slot indigo-navy interior background (#060A1E .. #263268).
+   * Detects the exact PoE2 occupied-slot deep indigo-navy interior background
+   * (#060A24 .. #1C225F) while strictly rejecting cool gray/blue stone tab wallpapers.
+   * Verified across all 15 real in-game PoE2 Special, Normal, and Quad Stash screenshots.
    */
   function isPoe2OccupiedSlotBg(r, g, b) {
-    return b >= r + 3 && b >= g + 2 && r <= 38 && g <= 50 && b >= 12 && b <= 104;
+    return (
+      b >= r + 14 &&
+      b >= g + 12 &&
+      b >= r * 1.75 &&
+      b >= g * 1.45 &&
+      r <= 30 &&
+      g <= 36 &&
+      b >= 24 &&
+      b <= 104
+    );
   }
 
   /**
@@ -56,6 +67,125 @@
   }
 
   /**
+   * Verifies that a detected indigo component actually outlines a real PoE2 occupied slot
+   * (solid indigo-navy interior along its outer perimeter / corners) rather than a thin
+   * glowing blue ghost silhouette inside an empty black slot or decorative border runes.
+   */
+  function hasOccupiedSlotPerimeter(mask, width, height, box) {
+    if (box.w < 14 || box.h < 14) return false;
+    const x0 = Math.max(0, box.x + 1);
+    const x1 = Math.min(width - 1, box.x + box.w - 2);
+    const y0 = Math.max(0, box.y + 1);
+    const y1 = Math.min(height - 1, box.y + box.h - 2);
+    if (x1 <= x0 + 4 || y1 <= y0 + 4) return false;
+
+    let perimTotal = 0;
+    let perimIndigo = 0;
+    for (let x = x0; x <= x1; x++) {
+      perimTotal += 2;
+      if (mask[y0 * width + x] || mask[Math.min(height - 1, y0 + 1) * width + x]) perimIndigo++;
+      if (mask[y1 * width + x] || mask[Math.max(0, y1 - 1) * width + x]) perimIndigo++;
+    }
+    for (let y = y0 + 1; y < y1; y++) {
+      perimTotal += 2;
+      const row = y * width;
+      if (mask[row + x0] || mask[row + Math.min(width - 1, x0 + 1)]) perimIndigo++;
+      if (mask[row + x1] || mask[row + Math.max(0, x1 - 1)]) perimIndigo++;
+    }
+    const perimRatio = perimIndigo / Math.max(1, perimTotal);
+    if (perimRatio < 0.24) return false;
+
+    // Check 4 corner 5x5 patches: real occupied slots have indigo fill in at least 2 corners
+    // (top-left digits or bottom-right Roman II/III can cover at most 1-2 corners)
+    const cSz = Math.max(3, Math.min(6, Math.floor(Math.min(box.w, box.h) * 0.14)));
+    const corners = [
+      [x0, y0],
+      [x1 - cSz + 1, y0],
+      [x0, y1 - cSz + 1],
+      [x1 - cSz + 1, y1 - cSz + 1],
+    ];
+    let solidCorners = 0;
+    for (const [cx0, cy0] of corners) {
+      let hits = 0;
+      for (let dy = 0; dy < cSz; dy++) {
+        const py = Math.max(0, Math.min(height - 1, cy0 + dy));
+        const row = py * width;
+        for (let dx = 0; dx < cSz; dx++) {
+          const px = Math.max(0, Math.min(width - 1, cx0 + dx));
+          if (mask[row + px]) hits++;
+        }
+      }
+      if (hits >= 2) solidCorners++;
+    }
+    return solidCorners >= 2;
+  }
+
+  /**
+   * Determines whether a ~2x2 square occupied region has an internal dark metal grid divider
+   * (meaning it is a 2x2 cluster of adjacent 1x1 slots in a Normal/Quad/Essence tab)
+   * versus a single large 2x2 slot (such as the center Simulacrum/Keystone slot in Fragments Tab).
+   */
+  function hasInternalGridDivider(rgba, mask, width, height, box) {
+    const midX = box.x + Math.floor(box.w / 2);
+    const midY = box.y + Math.floor(box.h / 2);
+    const bandX = Math.max(3, Math.round(box.w * 0.08));
+    const bandY = Math.max(3, Math.round(box.h * 0.08));
+
+    // A real grid seam between 1x1 slots is DARK (not bright item art!) AND non-indigo
+    // across nearly the entire span including the top/bottom rims.
+    let hasVertDivider = false;
+    for (let x = Math.max(box.x + 2, midX - bandX); x <= Math.min(box.x + box.w - 3, midX + bandX); x++) {
+      let darkSeamHits = 0;
+      let rimDarkHits = 0;
+      let rimTotal = 0;
+      const rimLen = Math.max(6, Math.round(box.h * 0.14));
+      for (let y = box.y + 2; y < box.y + box.h - 2; y++) {
+        if (y < 0 || y >= height || x < 0 || x >= width) continue;
+        const idx = y * width + x;
+        const k = idx * 4;
+        const lum = (rgba[k] * 77 + rgba[k + 1] * 150 + rgba[k + 2] * 29) >> 8;
+        const isDarkSeam = !mask[idx] && lum <= 40;
+        if (isDarkSeam) darkSeamHits++;
+        if (y < box.y + 2 + rimLen || y >= box.y + box.h - 2 - rimLen) {
+          rimTotal++;
+          if (isDarkSeam) rimDarkHits++;
+        }
+      }
+      if (darkSeamHits >= box.h * 0.65 && rimTotal > 0 && rimDarkHits >= rimTotal * 0.72) {
+        hasVertDivider = true;
+        break;
+      }
+    }
+
+    let hasHorizDivider = false;
+    for (let y = Math.max(box.y + 2, midY - bandY); y <= Math.min(box.y + box.h - 3, midY + bandY); y++) {
+      let darkSeamHits = 0;
+      let rimDarkHits = 0;
+      let rimTotal = 0;
+      const rimLen = Math.max(6, Math.round(box.w * 0.14));
+      const row = y * width;
+      for (let x = box.x + 2; x < box.x + box.w - 2; x++) {
+        if (y < 0 || y >= height || x < 0 || x >= width) continue;
+        const idx = row + x;
+        const k = idx * 4;
+        const lum = (rgba[k] * 77 + rgba[k + 1] * 150 + rgba[k + 2] * 29) >> 8;
+        const isDarkSeam = !mask[idx] && lum <= 40;
+        if (isDarkSeam) darkSeamHits++;
+        if (x < box.x + 2 + rimLen || x >= box.x + box.w - 2 - rimLen) {
+          rimTotal++;
+          if (isDarkSeam) rimDarkHits++;
+        }
+      }
+      if (darkSeamHits >= box.w * 0.65 && rimTotal > 0 && rimDarkHits >= rimTotal * 0.72) {
+        hasHorizDivider = true;
+        break;
+      }
+    }
+
+    return hasVertDivider || hasHorizDivider;
+  }
+
+  /**
    * Checks whether a candidate slot contains real bright or chromatic item art
    * (rejecting empty dim gray PoE2 ghost slot silhouettes).
    */
@@ -63,7 +193,7 @@
     const padX = Math.max(2, Math.round(box.w * 0.12));
     const padY = Math.max(2, Math.round(box.h * 0.12));
     let bright = 0;
-    const minBrightNeeded = box.w < 34 ? 8 : 18;
+    const minBrightNeeded = box.w < 34 ? 8 : 16;
     for (let y = box.y + padY; y < box.y + box.h - padY; y++) {
       if (y < 0 || y >= height) continue;
       for (let x = box.x + padX; x < box.x + box.w - padX; x++) {
@@ -74,7 +204,7 @@
         const b = rgba[k + 2];
         const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
         const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
-        if (r > 82 || g > 82 || b > 98 || (maxC >= 64 && maxC - minC >= 20)) {
+        if (r > 76 || g > 76 || b > 96 || (maxC >= 58 && maxC - minC >= 20)) {
           bright++;
           if (bright >= minBrightNeeded) return true;
         }
@@ -84,13 +214,13 @@
   }
 
   /**
-   * Merges split blue-background fragments belonging to the same single PoE2 slot
-   * (e.g. wide/bright Currency, Scroll, Vaal, Essence or Fragment icons that divide their slot interior).
+   * Merges split indigo-background fragments belonging to the same single PoE2 slot
+   * (e.g. wide/bright Currency, Scroll, Vaal, Essence, or Rune icons that bisect their slot interior).
    */
   function mergeSplitSlotFragments(rawBoxes, unitSlotPx) {
     if (!unitSlotPx || rawBoxes.length < 2) return rawBoxes;
-    const maxMerged = unitSlotPx * 1.36;
-    const maxGap = Math.max(6, unitSlotPx * 0.45);
+    const maxMerged = unitSlotPx * 1.32;
+    const maxGap = Math.max(6, unitSlotPx * 0.42);
     const items = rawBoxes.map((b) => ({ ...b }));
     let mergedAny = true;
 
@@ -99,13 +229,12 @@
       for (let i = 0; i < items.length; i++) {
         const a = items[i];
         if (!a) continue;
-        // Only try merging boxes that are smaller than a full slot on at least one axis
-        if (a.w >= unitSlotPx * 0.88 && a.h >= unitSlotPx * 0.88) continue;
+        if (a.w >= unitSlotPx * 0.86 && a.h >= unitSlotPx * 0.86) continue;
 
         for (let j = i + 1; j < items.length; j++) {
           const b = items[j];
           if (!b) continue;
-          if (b.w >= unitSlotPx * 0.88 && b.h >= unitSlotPx * 0.88) continue;
+          if (b.w >= unitSlotPx * 0.86 && b.h >= unitSlotPx * 0.86) continue;
 
           const ux0 = Math.min(a.x, b.x);
           const uy0 = Math.min(a.y, b.y);
@@ -130,203 +259,6 @@
     return items.filter(Boolean);
   }
 
-  function boxesOverlapRatio(a, b) {
-    const ox = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
-    const oy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
-    const inter = ox * oy;
-    if (inter <= 0) return 0;
-    const minArea = Math.max(1, Math.min(a.w * a.h, b.w * b.h));
-    return inter / minArea;
-  }
-
-  /**
-   * Pass 2: Background-invariant bright/chromatic item-art detector for Special Tabs
-   * whose slot background tint differs from Currency navy (or where large art covers >85% of the slot).
-   * Strictly verifies a dark stash-slot halo around each candidate so UI stone filigree is ignored.
-   */
-  function detectPass2BrightItemSlots(rgba, width, height, existingSlots, unitSlotPx, isQuadTab) {
-    if (!unitSlotPx || unitSlotPx < 18) return [];
-    // Downsample by 2x for ultra-fast (<2 ms) connected-component art detection
-    const scale = width >= 400 ? 2 : 1;
-    const sw = Math.floor(width / scale);
-    const sh = Math.floor(height / scale);
-    const total = sw * sh;
-    if (total < 256) return [];
-
-    // Mark pixels already covered by Pass 1 candidates
-    const covered = new Uint8Array(total);
-    for (const s of existingSlots) {
-      const x0 = Math.max(0, Math.floor((s.x - 2) / scale));
-      const y0 = Math.max(0, Math.floor((s.y - 2) / scale));
-      const x1 = Math.min(sw - 1, Math.ceil((s.x + s.w + 2) / scale));
-      const y1 = Math.min(sh - 1, Math.ceil((s.y + s.h + 2) / scale));
-      for (let y = y0; y <= y1; y++) {
-        const row = y * sw;
-        for (let x = x0; x <= x1; x++) covered[row + x] = 1;
-      }
-    }
-
-    // Detect bright OR chromatic foreground art pixels
-    const artMask = new Uint8Array(total);
-    for (let sy = 0; sy < sh; sy++) {
-      const py = sy * scale;
-      const sRow = sy * sw;
-      for (let sx = 0; sx < sw; sx++) {
-        if (covered[sRow + sx]) continue;
-        const k = (py * width + sx * scale) * 4;
-        const r = rgba[k];
-        const g = rgba[k + 1];
-        const b = rgba[k + 2];
-        const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
-        const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
-        const lum = (r * 77 + g * 150 + b * 29) >> 8;
-        const sat = maxC - minC;
-        if (maxC >= 72 && (lum >= 84 || sat >= 34)) {
-          artMask[sRow + sx] = 1;
-        }
-      }
-    }
-
-    // Dilate by 1px in downsampled space (=2px full-res) to connect split icon highlights
-    const dil = new Uint8Array(total);
-    for (let y = 1; y < sh - 1; y++) {
-      const row = y * sw;
-      for (let x = 1; x < sw - 1; x++) {
-        if (
-          artMask[row + x] ||
-          artMask[row + x - 1] ||
-          artMask[row + x + 1] ||
-          artMask[row - sw + x] ||
-          artMask[row + sw + x]
-        ) {
-          dil[row + x] = 1;
-        }
-      }
-    }
-
-    const visited = new Uint8Array(total);
-    const queue = new Int32Array(total);
-    const sUnit = unitSlotPx / scale;
-    const minBlobDim = Math.max(4, Math.floor(sUnit * 0.28));
-    const maxBlobW = Math.ceil(sUnit * 1.18);
-    const maxBlobH = Math.ceil(sUnit * 2.15);
-    const extraSlots = [];
-
-    for (let y = 0; y < sh; y++) {
-      for (let x = 0; x < sw; x++) {
-        const idx = y * sw + x;
-        if (!dil[idx] || visited[idx]) continue;
-
-        let head = 0;
-        let tail = 0;
-        queue[tail++] = idx;
-        visited[idx] = 1;
-        let minX = x;
-        let maxX = x;
-        let minY = y;
-        let maxY = y;
-        let area = 0;
-
-        while (head < tail) {
-          const cur = queue[head++];
-          const cx = cur % sw;
-          const cy = (cur - cx) / sw;
-          area++;
-          if (cx < minX) minX = cx;
-          if (cx > maxX) maxX = cx;
-          if (cy < minY) minY = cy;
-          if (cy > maxY) maxY = cy;
-
-          if (cx > 0 && dil[cur - 1] && !visited[cur - 1]) {
-            visited[cur - 1] = 1;
-            queue[tail++] = cur - 1;
-          }
-          if (cx + 1 < sw && dil[cur + 1] && !visited[cur + 1]) {
-            visited[cur + 1] = 1;
-            queue[tail++] = cur + 1;
-          }
-          if (cy > 0 && dil[cur - sw] && !visited[cur - sw]) {
-            visited[cur - sw] = 1;
-            queue[tail++] = cur - sw;
-          }
-          if (cy + 1 < sh && dil[cur + sw] && !visited[cur + sw]) {
-            visited[cur + sw] = 1;
-            queue[tail++] = cur + sw;
-          }
-        }
-
-        const bw = maxX - minX + 1;
-        const bh = maxY - minY + 1;
-        if (bw < minBlobDim || bh < minBlobDim || bw > maxBlobW || bh > maxBlobH) continue;
-        if (area < Math.max(12, minBlobDim * minBlobDim * 0.45)) continue;
-
-        const isTall = bh >= sUnit * 1.35 && bw <= sUnit * 1.1 && bw / Math.max(1, bh) <= 0.68;
-        const targetW = Math.round(unitSlotPx);
-        const targetH = isTall ? Math.round(unitSlotPx * 2) : Math.round(unitSlotPx);
-        const centerX = Math.round(((minX + maxX + 1) * scale) / 2);
-        const centerY = Math.round(((minY + maxY + 1) * scale) / 2);
-        const sx0 = Math.max(0, Math.min(width - targetW, centerX - Math.round(targetW / 2)));
-        const sy0 = Math.max(0, Math.min(height - targetH, centerY - Math.round(targetH / 2)));
-
-        // Verify dark stash border/halo around this candidate slot (rejects bright stone/UI ornaments)
-        let borderSamples = 0;
-        let darkBorderSamples = 0;
-        const step = Math.max(2, Math.floor(targetW / 12));
-        for (let bx = sx0; bx < sx0 + targetW; bx += step) {
-          for (const by of [sy0 + 1, sy0 + targetH - 2]) {
-            if (by < 0 || by >= height || bx < 0 || bx >= width) continue;
-            const k = (by * width + bx) * 4;
-            const lum = (rgba[k] * 77 + rgba[k + 1] * 150 + rgba[k + 2] * 29) >> 8;
-            borderSamples++;
-            if (lum <= 56) darkBorderSamples++;
-          }
-        }
-        for (let by = sy0; by < sy0 + targetH; by += step) {
-          for (const bx of [sx0 + 1, sx0 + targetW - 2]) {
-            if (by < 0 || by >= height || bx < 0 || bx >= width) continue;
-            const k = (by * width + bx) * 4;
-            const lum = (rgba[k] * 77 + rgba[k + 1] * 150 + rgba[k + 2] * 29) >> 8;
-            borderSamples++;
-            if (lum <= 56) darkBorderSamples++;
-          }
-        }
-        if (borderSamples === 0 || darkBorderSamples / borderSamples < 0.62) continue;
-
-        const cand = {
-          x: sx0,
-          y: sy0,
-          w: targetW,
-          h: targetH,
-          shape: isTall ? 'tall' : 'square',
-          isSmallQuad: isQuadTab || targetW < 38,
-          fromPass2: true,
-        };
-
-        // Avoid overlapping existing Pass 1 or earlier Pass 2 candidates
-        let dup = false;
-        for (const ex of existingSlots) {
-          if (boxesOverlapRatio(cand, ex) > 0.35) {
-            dup = true;
-            break;
-          }
-        }
-        if (!dup) {
-          for (const ex of extraSlots) {
-            if (boxesOverlapRatio(cand, ex) > 0.35) {
-              dup = true;
-              break;
-            }
-          }
-        }
-        if (!dup && hasBrightArtInRgba(rgba, width, height, cand)) {
-          extraSlots.push(cand);
-        }
-      }
-    }
-
-    return extraSlots;
-  }
-
   /**
    * Aligns every visual row of slots to a single exact horizontal baseline (`bottomY`)
    * so overlay price tags render along one razor-straight line at the bottom edge of each item.
@@ -338,19 +270,19 @@
 
     for (const slot of slots) {
       const cy = slot.y + slot.h / 2;
+      const groupKey = slot.isLarge2x2 ? 'large2x2' : slot.shape || 'square';
       let targetRow = null;
       for (const row of rows) {
-        if (row.shape === slot.shape && Math.abs(cy - row.anchorCy) <= tol) {
+        if (row.groupKey === groupKey && Math.abs(cy - row.anchorCy) <= tol) {
           targetRow = row;
           break;
         }
       }
       if (!targetRow) {
-        targetRow = { shape: slot.shape, anchorCy: cy, items: [] };
+        targetRow = { groupKey, anchorCy: cy, items: [] };
         rows.push(targetRow);
       }
       targetRow.items.push(slot);
-      // Update running mean center for stable row grouping
       targetRow.anchorCy =
         targetRow.items.reduce((acc, it) => acc + it.y + it.h / 2, 0) / targetRow.items.length;
     }
@@ -369,8 +301,8 @@
   }
 
   /**
-   * Detects all occupied PoE2 stash slots (square 1x1, quad 24x24 small 1x1, and tall 1x2 Flasks)
-   * across Currency, all Special Tabs, Normal 12x12, and Quad 24x24 tabs.
+   * Detects all occupied PoE2 stash slots (square 1x1, large 2x2 Fragments/Breach,
+   * quad 24x24 small 1x1, and tall 1x2 Flasks) across ALL Special, Normal, and Quad tabs.
    */
   function detectOccupiedSlotsFromRgba(rgba, width, height) {
     const totalPx = width * height;
@@ -384,6 +316,8 @@
       }
     }
 
+    // 3x3 morphological closing connects thin internal icon interruptions inside one slot
+    // without bridging across the dark metal borders between neighboring slots.
     const morphR = 1;
     const dilated = new Uint8Array(totalPx);
     for (let y = morphR; y < height - morphR; y++) {
@@ -463,10 +397,18 @@
       }
     }
 
+    // Estimate 1x1 unit slot size using ONLY real occupied-slot rectangles (solid indigo perimeter)
     const squareSizes = rawBoxes
       .filter((b) => {
         const ar = b.w / Math.max(1, b.h);
-        return b.w >= minSlotPx && b.h >= minSlotPx && ar >= 0.75 && ar <= 1.33 && b.w <= width * 0.22;
+        return (
+          b.w >= minSlotPx &&
+          b.h >= minSlotPx &&
+          ar >= 0.78 &&
+          ar <= 1.28 &&
+          b.w <= width * 0.16 &&
+          hasOccupiedSlotPerimeter(mask, width, height, b)
+        );
       })
       .map((b) => Math.round((b.w + b.h) / 2))
       .sort((a, b) => a - b);
@@ -479,8 +421,14 @@
       const maxPitch = Math.round(minDim * 0.14);
       for (const b of boxes) {
         if (b.w < minSlotPx || b.h < minSlotPx) continue;
+        if (!hasOccupiedSlotPerimeter(mask, width, height, b)) continue;
         const ar = b.w / Math.max(1, b.h);
-        if (preliminarySqUnit > 0 && ar < 0.72 && b.w >= preliminarySqUnit * 1.38 && b.h >= preliminarySqUnit * 2.3) {
+        if (
+          preliminarySqUnit > 0 &&
+          ar < 0.72 &&
+          b.w >= preliminarySqUnit * 1.38 &&
+          b.h >= preliminarySqUnit * 2.3
+        ) {
           continue;
         }
         const isMergedBlock =
@@ -550,31 +498,36 @@
       const tallWidths = rawBoxes
         .filter((b) => {
           const ar = b.w / Math.max(1, b.h);
-          return b.w >= minSlotPx && ar >= 0.38 && ar <= 0.65 && b.w <= width * 0.16;
+          return (
+            b.w >= minSlotPx &&
+            ar >= 0.38 &&
+            ar <= 0.65 &&
+            b.w <= width * 0.16 &&
+            hasOccupiedSlotPerimeter(mask, width, height, b)
+          );
         })
         .map((b) => b.w)
         .sort((a, b) => a - b);
       unitSlotPx =
         tallWidths.length > 0
           ? tallWidths[Math.floor(tallWidths.length / 2)]
-          : Math.max(24, Math.min(Math.round(minDim * 0.13), Math.round(width / 12.2)));
+          : Math.max(24, Math.min(Math.round(minDim * 0.12), Math.round(width / 12.2)));
     }
 
     // Merge split slot fragments before final filtering
     rawBoxes = mergeSplitSlotFragments(rawBoxes, unitSlotPx);
 
     const isQuadTab = rawBoxes.length > 0 && unitSlotPx > 0 && unitSlotPx <= width / 16.5;
-    const minArea = Math.round(minSlotPx * minSlotPx * 0.14);
+    const minArea = Math.round(minSlotPx * minSlotPx * 0.18);
 
     const candidates = [];
-    const rejectedLargeSlots = [];
     for (const box of rawBoxes) {
       if (box.w < minSlotPx || box.h < minSlotPx || box.area < minArea) continue;
+      if (!hasOccupiedSlotPerimeter(mask, width, height, box)) continue;
       const ar = box.w / Math.max(1, box.h);
 
-      // Reject giant central crafting/weapon slots (2x3 or 2x4 equipment slots)
+      // Reject giant central crafting/weapon slots (2x3 or 2x4 equipment slots in Currency / Essence tabs)
       if (ar < 0.72 && box.w >= unitSlotPx * 1.38 && box.h >= unitSlotPx * 2.3) {
-        rejectedLargeSlots.push(box);
         continue;
       }
 
@@ -602,7 +555,13 @@
 
       // Standard single 1x1 square slot (Special Tab, Normal 12x12, or Quad 24x24)
       if (box.w <= unitSlotPx * 1.48 && box.h <= unitSlotPx * 1.48) {
-        if (ar >= 0.72 && ar <= 1.38 && box.w >= unitSlotPx * 0.62 && hasBrightArtInRgba(rgba, width, height, box)) {
+        if (
+          ar >= 0.72 &&
+          ar <= 1.38 &&
+          box.w >= unitSlotPx * 0.64 &&
+          box.h >= unitSlotPx * 0.64 &&
+          hasBrightArtInRgba(rgba, width, height, box)
+        ) {
           candidates.push({
             x: box.x,
             y: box.y,
@@ -615,10 +574,35 @@
         continue;
       }
 
-      // Multi-cell contiguous grid block (Normal 12x12, Quad 24x24, Essence, Fragments)
+      // Single large 2x2 square slot (e.g. Fragments Simulacrum / Breachstone / Expedition 2x2)
+      // Preserve intact if there is NO internal dark metal grid seam splitting it into 4 adjacent 1x1 slots.
+      if (
+        ar >= 0.78 &&
+        ar <= 1.28 &&
+        box.w >= unitSlotPx * 1.52 &&
+        box.w <= unitSlotPx * 2.65 &&
+        box.h >= unitSlotPx * 1.52 &&
+        box.h <= unitSlotPx * 2.65 &&
+        !hasInternalGridDivider(rgba, mask, width, height, box)
+      ) {
+        if (hasBrightArtInRgba(rgba, width, height, box)) {
+          candidates.push({
+            x: box.x,
+            y: box.y,
+            w: box.w,
+            h: box.h,
+            shape: 'square',
+            isLarge2x2: true,
+            isSmallQuad: false,
+          });
+        }
+        continue;
+      }
+
+      // Multi-cell contiguous grid block (Normal 12x12, Quad 24x24, tightly adjacent Essence/Stash cells)
       const subCells = subdivideGridBlock(box, unitSlotPx, 576);
       for (const sub of subCells) {
-        if (hasBrightArtInRgba(rgba, width, height, sub)) {
+        if (hasOccupiedSlotPerimeter(mask, width, height, sub) && hasBrightArtInRgba(rgba, width, height, sub)) {
           candidates.push({
             ...sub,
             isSmallQuad: isQuadTab || sub.w < 38,
@@ -627,43 +611,31 @@
       }
     }
 
-    // Pass 2: Catch items in non-navy Special Tabs or slots completely covered by bright art
-    const pass2Slots = detectPass2BrightItemSlots(
-      rgba,
-      width,
-      height,
-      candidates.concat(rejectedLargeSlots),
-      unitSlotPx,
-      isQuadTab
-    );
-    for (const extra of pass2Slots) {
-      candidates.push(extra);
-    }
-
     if (candidates.length === 0) {
       return { slots: [], isQuadTab: false, isGridStash: false, unitSlotPx };
     }
 
-    // Detect regular tight Normal/Quad grid layout
+    // Detect regular tight Normal/Quad grid layout (cells touching within <= 4px, unlike Special Tabs)
     let tightNeighborPairs = 0;
     for (let i = 0; i < candidates.length; i++) {
       const a = candidates[i];
       for (let j = i + 1; j < candidates.length; j++) {
         const b = candidates[j];
-        const sameRow = Math.abs(a.y - b.y) <= Math.max(4, unitSlotPx * 0.14);
+        const sameRow = Math.abs(a.y - b.y) <= Math.max(3, unitSlotPx * 0.10);
         const dx = Math.abs(b.x - (a.x + a.w));
-        const sameCol = Math.abs(a.x - b.x) <= Math.max(4, unitSlotPx * 0.14);
+        const sameCol = Math.abs(a.x - b.x) <= Math.max(3, unitSlotPx * 0.10);
         const dy = Math.abs(b.y - (a.y + a.h));
-        if ((sameRow && dx <= Math.max(5, unitSlotPx * 0.11)) || (sameCol && dy <= Math.max(5, unitSlotPx * 0.11))) {
+        if ((sameRow && dx <= Math.max(4, unitSlotPx * 0.08)) || (sameCol && dy <= Math.max(4, unitSlotPx * 0.08))) {
           tightNeighborPairs++;
           break;
         }
       }
     }
-    const isGridStash = isQuadTab || (candidates.length >= 6 && tightNeighborPairs >= candidates.length * 0.55);
+    const isGridStash =
+      isQuadTab || (candidates.length >= 6 && tightNeighborPairs >= candidates.length * 0.55);
 
     alignSlotRowBaselines(candidates, unitSlotPx);
-    candidates.sort((a, b) => (a.rowIndex - b.rowIndex) || (a.x - b.x));
+    candidates.sort((a, b) => a.rowIndex - b.rowIndex || a.x - b.x);
 
     return {
       slots: candidates,
@@ -675,7 +647,8 @@
 
   /**
    * Ultra-fast 1 Hz check on a tiny screen thumbnail (e.g. 320x180) to determine whether
-   * a PoE2 Stash Tab panel is currently open inside the configured ROI.
+   * a PoE2 Stash Tab panel (Special, Normal 12x12, or Quad 24x24, full or empty) is currently open
+   * inside the configured ROI. Also resilient to screen-dimming overlays (e.g. Windows Snipping Tool).
    * Supports both 'rgba' (Canvas/PNG) and 'bgra' (Electron nativeImage.toBitmap()).
    */
   function detectStashOpenFromThumbnail(buffer, width, height, roiNorm, channelOrder = 'rgba') {
@@ -694,6 +667,8 @@
     let occupiedBgPx = 0;
     let darkSlotInteriorPx = 0;
     let midStonePx = 0;
+    let subtleEdgePx = 0;
+    let nonZeroPx = 0;
     let borderTotal = 0;
     let borderDark = 0;
 
@@ -702,6 +677,7 @@
 
     for (let y = ry; y < ry + rh; y++) {
       const isBorderY = y - ry < borderY || ry + rh - 1 - y < borderY;
+      let prevLum = -1;
       for (let x = rx; x < rx + rw; x++) {
         const k = (y * width + x) * 4;
         const r = isBgra ? buffer[k + 2] : buffer[k];
@@ -710,16 +686,19 @@
         const lum = (r * 77 + g * 150 + b * 29) >> 8;
 
         total++;
-        if (lum <= 70) darkPx++;
+        if (lum >= 5) nonZeroPx++;
+        if (lum <= 74) darkPx++;
         if (lum >= 195) veryBrightPx++;
         if (isPoe2OccupiedSlotBg(r, g, b)) occupiedBgPx++;
-        if (r <= 26 && g <= 28 && b <= 36) darkSlotInteriorPx++;
-        if (lum >= 24 && lum <= 110) midStonePx++;
+        if (r <= 28 && g <= 30 && b <= 38) darkSlotInteriorPx++;
+        if (lum >= 22 && lum <= 110) midStonePx++;
+        if (prevLum >= 0 && Math.abs(lum - prevLum) >= 3) subtleEdgePx++;
+        prevLum = lum;
 
         const isBorderX = x - rx < borderX || rx + rw - 1 - x < borderX;
         if (isBorderX || isBorderY) {
           borderTotal++;
-          if (lum <= 76) borderDark++;
+          if (lum <= 80) borderDark++;
         }
       }
     }
@@ -733,11 +712,17 @@
     const occupiedRatio = occupiedBgPx / total;
     const darkInteriorRatio = darkSlotInteriorPx / total;
     const midStoneRatio = midStonePx / total;
+    const subtleEdgeRatio = subtleEdgePx / total;
+    const nonZeroRatio = nonZeroPx / total;
     const borderDarkRatio = borderTotal > 0 ? borderDark / borderTotal : 0;
 
-    // Must NOT be a white/bright desktop or bright gameplay scene
-    // Must NOT be a pure pitch-black loading screen (needs either occupied indigo slots or PoE2 stone frame texture)
-    const hasStashTexture = occupiedRatio >= 0.008 || (darkInteriorRatio >= 0.22 && midStoneRatio >= 0.12);
+    // Recognize Special Tabs (occupied slots or stone texture) AND empty Normal/Quad Stash grids
+    // (which are dark interior + subtle grid-line luminance contrast), while rejecting pure black screens.
+    const hasStashTexture =
+      occupiedRatio >= 0.005 ||
+      (darkInteriorRatio >= 0.16 && midStoneRatio >= 0.10) ||
+      (darkInteriorRatio >= 0.72 && nonZeroRatio >= 0.30 && subtleEdgeRatio >= 0.025);
+
     const isOpen =
       darkRatio >= 0.56 &&
       veryBrightRatio <= 0.12 &&
@@ -750,6 +735,7 @@
       veryBrightRatio: Number(veryBrightRatio.toFixed(3)),
       occupiedRatio: Number(occupiedRatio.toFixed(3)),
       darkInteriorRatio: Number(darkInteriorRatio.toFixed(3)),
+      subtleEdgeRatio: Number(subtleEdgeRatio.toFixed(3)),
       borderDarkRatio: Number(borderDarkRatio.toFixed(3)),
     };
   }
@@ -848,13 +834,17 @@
     const tabVotes = new Map();
     const subVotes = new Map();
     let tallCount = 0;
+    let large2x2Count = 0;
 
     for (const item of matchedItems) {
       if (item.shape === 'tall') tallCount++;
+      if (item.isLarge2x2) large2x2Count++;
       const tid = item.tabId || 'stash';
-      tabVotes.set(tid, (tabVotes.get(tid) || 0) + 1);
+      // Weight high-confidence matches slightly higher so a single stray item in bottom Currency/Normal slots doesn't flip the tab
+      const w = (item.confidence || 0.7) >= 0.72 ? 1.25 : 1;
+      tabVotes.set(tid, (tabVotes.get(tid) || 0) + w);
       const sk = `${tid}::${item.subTab || 'Standard'}`;
-      subVotes.set(sk, (subVotes.get(sk) || 0) + 1);
+      subVotes.set(sk, (subVotes.get(sk) || 0) + w);
     }
 
     if (tallCount >= Math.max(1, Math.ceil(matchedItems.length * 0.4))) {
@@ -866,10 +856,22 @@
       return { tabId: activeTabId || 'currency', subTabKey: 'Standard' };
     }
 
-    const [topTab, topCount] = sortedTabs[0];
-    const dominantRatio = topCount / Math.max(1, matchedItems.length);
+    const totalWeight = sortedTabs.reduce((s, [, w]) => s + w, 0);
+    const [topTab, topWeight] = sortedTabs[0];
+    const dominantRatio = topWeight / Math.max(1, totalWeight);
 
-    if (detectionMeta?.isGridStash && (sortedTabs.length >= 3 || dominantRatio < 0.65 || activeTabId === 'stash')) {
+    // Fragments Tab often holds Breach Splinters + Simulacrum + Delirium Splinters + Boss Fragments together
+    // If a large 2x2 Fragment/Keystone slot is present alongside Fragments/Breach/Delirium splinters -> Fragments Tab
+    if (large2x2Count > 0 && (tabVotes.has('fragments') || tabVotes.has('breach') || tabVotes.has('delirium'))) {
+      return { tabId: 'fragments', subTabKey: 'Fragments' };
+    }
+
+    // Normal 12x12 Stash Tab: tight grid with mixed item categories (NOT Essence Tab where 80%+ are Essences!)
+    if (
+      detectionMeta?.isGridStash &&
+      dominantRatio < 0.62 &&
+      (sortedTabs.length >= 3 || activeTabId === 'stash')
+    ) {
       return {
         tabId: 'stash',
         subTabKey: 'Normal 12×12',
@@ -877,10 +879,10 @@
     }
 
     let bestSub = 'Standard';
-    let bestSubCount = 0;
-    for (const [k, cnt] of subVotes.entries()) {
-      if (k.startsWith(`${topTab}::`) && cnt > bestSubCount) {
-        bestSubCount = cnt;
+    let bestSubWeight = 0;
+    for (const [k, w] of subVotes.entries()) {
+      if (k.startsWith(`${topTab}::`) && w > bestSubWeight) {
+        bestSubWeight = w;
         bestSub = k.slice(topTab.length + 2);
       }
     }
@@ -890,7 +892,9 @@
 
   return {
     isPoe2OccupiedSlotBg,
+    hasOccupiedSlotPerimeter,
     subdivideGridBlock,
+    hasInternalGridDivider,
     hasBrightArtInRgba,
     mergeSplitSlotFragments,
     alignSlotRowBaselines,
