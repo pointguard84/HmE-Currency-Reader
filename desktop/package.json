@@ -1,7 +1,7 @@
 {
   "name": "exilelens-poe2-overlay",
-  "version": "2.3.0",
-  "description": "Path of Exile 2 Native Windows Desktop Overlay (Zero-Mouse-Lag Hintergrund-Stream, Screenshot-sicher, DPI-genau, alle 11 Special Tabs + Normal/Quad, Divine-Preise auf einer Linie, Startup Auto-Updater).",
+  "version": "2.9.0",
+  "description": "Path of Exile 2 Native Windows Desktop Overlay (flackerfreies Hover-Tracking, nur bei echter Truhe öffnen, eigenes Tray-Icon, HDR/Nachtmodus-resistente Vision-Engine, Top 15 Summary, Auto-Updater).",
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",
@@ -18,7 +18,12 @@
   "build": {
     "appId": "com.exilelens.poe2overlay",
     "productName": "ExileLens PoE2 Overlay",
+    "compression": "normal",
+    "asarUnpack": [
+      "assets/**/*"
+    ],
     "win": {
+      "icon": "assets/icon.ico",
       "signAndEditExecutable": false,
       "target": [
         {
@@ -32,6 +37,7 @@
     },
     "files": [
       "src/**/*",
+      "assets/**/*",
       "config.default.json",
       "package.json"
     ]

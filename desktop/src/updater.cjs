@@ -15,7 +15,7 @@ const ALLOWED_UPDATE_HOSTS = new Set([
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
 ]);
-const UPDATER_UA = 'ExileLens-PoE2-Desktop/2.3';
+const UPDATER_UA = 'ExileLens-PoE2-Desktop/2.9';
 
 /**
  * Strictly validates a GitHub "owner/repo" slug and branch name to prevent
@@ -310,7 +310,7 @@ async function checkForGitUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.3.0',
+  currentVersion = '2.9.0',
   appDir = null,
   isPackaged = false,
   fetchImpl = fetch,
@@ -463,6 +463,10 @@ const UPDATABLE_FILES = new Set([
   'START_EXILELENS.bat',
   'BUILD_EXE.bat',
   'README.md',
+  'assets/icon.ico',
+  'assets/icon.png',
+  'assets/tray-icon.png',
+  'assets/tray-icon@2x.png',
   'src/main.cjs',
   'src/preload.cjs',
   'src/poeNinja.cjs',

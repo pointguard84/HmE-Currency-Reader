@@ -98,58 +98,37 @@ window.ExileLensVision = (() => {
   }
 
   /**
-   * Produces a 3x (standard) or 4x (Quad Tab) upscaled black-on-white PNG crop of
-   * the slot's top-left stack digits for high-precision local Tesseract OCR.
+   * Produces a 4x upscaled black-on-white PNG crop containing ONLY the isolated
+   * top-left stack digits (stripped of all bright icon highlights) for high-precision OCR.
    */
   function extractBinarizedDigitCrop(rgba, width, height, box) {
-    if (box.shape === 'tall') return { hasDigits: false, dataUrl: null };
-    const isSmall = box.isSmallQuad || box.w < 38;
-    const cw = Math.max(14, Math.round(box.w * (isSmall ? 0.78 : 0.68)));
-    const ch = Math.max(12, Math.round(box.h * (isSmall ? 0.48 : 0.42)));
-    const scale = isSmall ? 4 : 3;
-    const pad = 12;
-
-    let whiteCount = 0;
-    const bin = new Uint8Array(cw * ch);
-    for (let y = 0; y < ch; y++) {
-      const py = box.y + y;
-      if (py >= height) break;
-      for (let x = 0; x < cw; x++) {
-        const px = box.x + x;
-        if (px >= width) break;
-        const k = (py * width + px) * 4;
-        const r = rgba[k];
-        const g = rgba[k + 1];
-        const b = rgba[k + 2];
-        const maxC = Math.max(r, g, b);
-        const minC = Math.min(r, g, b);
-        const lumMin = isSmall ? 172 : 188;
-        const satMax = isSmall ? 62 : 55;
-        if (maxC >= lumMin && minC >= lumMin - 45 && maxC - minC <= satMax) {
-          bin[y * cw + x] = 1;
-          whiteCount++;
-        }
-      }
+    const vc = core();
+    const isolated = vc.extractIsolatedStackDigits(rgba, width, height, box);
+    if (!isolated.hasDigits || !isolated.mask) {
+      return { hasDigits: false, dataUrl: null, maxDigits: 0 };
     }
-    if (whiteCount < (isSmall ? 5 : 8)) {
-      return { hasDigits: false, dataUrl: null };
-    }
-
+    const isSmall = Boolean(box.isSmallQuad || box.w < 38);
+    const scale = isSmall ? 5 : 4;
+    const pad = 18;
     const c = document.createElement('canvas');
-    c.width = cw * scale + pad * 2;
-    c.height = ch * scale + pad * 2;
+    c.width = isolated.width * scale + pad * 2;
+    c.height = isolated.height * scale + pad * 2;
     const ctx = c.getContext('2d');
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.fillStyle = '#000000';
-    for (let y = 0; y < ch; y++) {
-      for (let x = 0; x < cw; x++) {
-        if (bin[y * cw + x]) {
+    for (let y = 0; y < isolated.height; y++) {
+      for (let x = 0; x < isolated.width; x++) {
+        if (isolated.mask[y * isolated.width + x]) {
           ctx.fillRect(pad + x * scale, pad + y * scale, scale, scale);
         }
       }
     }
-    return { hasDigits: true, dataUrl: c.toDataURL('image/png') };
+    return {
+      hasDigits: true,
+      dataUrl: c.toDataURL('image/png'),
+      maxDigits: isolated.expectedMaxDigits || 5,
+    };
   }
 
   function isTrustedIconUrl(url) {
@@ -193,7 +172,7 @@ window.ExileLensVision = (() => {
         tallCanvas.height = TALL_H;
         const tallCtx = tallCanvas.getContext('2d', { willReadFrequently: true });
 
-        const batchSize = 8;
+        const batchSize = 16;
         for (let i = 0; i < groups.length; i += batchSize) {
           const slice = groups.slice(i, i + batchSize);
           const dataUrls = await Promise.all(slice.map(([url]) => api.fetchIconDataUrl(url)));
@@ -295,7 +274,7 @@ window.ExileLensVision = (() => {
         }
 
         const loadedRatio = groups.length > 0 ? (groups.length - failedCount) / groups.length : 0;
-        cachedKey = loadedRatio >= 0.96 ? key : '';
+        cachedKey = loadedRatio >= 0.95 ? key : '';
         cachedSquareTemplates = squareOut;
         cachedTallTemplates = tallOut;
         return { square: squareOut, tall: tallOut };
@@ -337,20 +316,49 @@ window.ExileLensVision = (() => {
     }
 
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    const rgba = ctx.getImageData(0, 0, W, H).data;
+    let rgba = ctx.getImageData(0, 0, W, H).data;
 
     await yieldToBrowser();
     const detection = vc.detectOccupiedSlotsFromRgba(rgba, W, H);
+    if (detection.recoveredRgba && detection.recoveredRgba.length === rgba.length) {
+      // Switch working canvas & RGBA to recovered sRGB so template matching,
+      // Roman numeral stroke detection, AND Tesseract digit OCR all see true sRGB contrast!
+      const workCanvas = document.createElement('canvas');
+      workCanvas.width = W;
+      workCanvas.height = H;
+      const workCtx = workCanvas.getContext('2d', { willReadFrequently: true });
+      workCtx.putImageData(new ImageData(detection.recoveredRgba, W, H), 0, 0);
+      canvas = workCanvas;
+      rgba = detection.recoveredRgba;
+    }
     const boxes = detection.slots;
+    const templatesLoadedCount = templates.square.length + templates.tall.length;
     if (boxes.length === 0) {
+      const emptyGridKind = vc.detectEmptyGridStashFromRgba(rgba, W, H);
       return {
         ok: true,
-        detectedTabId: activeTabId,
-        detectedSubTab: 'Standard',
-        isQuadTab: false,
+        detectedTabId: emptyGridKind ? 'stash' : activeTabId,
+        detectedSubTab:
+          emptyGridKind === 'quad'
+            ? 'Quad 24×24'
+            : emptyGridKind === 'normal'
+              ? 'Normal 12×12'
+              : 'Standard',
+        isQuadTab: emptyGridKind === 'quad',
+        emptyGridKind,
         items: [],
+        detectedSlotsCount: 0,
+        detectionPass: detection.detectionPass || 'none',
+        templatesLoadedCount,
+        captureWidth: W,
+        captureHeight: H,
         durationMs: Math.round(performance.now() - t0),
-        message: 'Keine belegten PoE2-Stash-Slots im gewählten Bereich erkannt.',
+        message:
+          emptyGridKind === 'quad'
+            ? 'Leerer Quad-Stash-Tab erkannt — gespeicherte Quad-Items bereinigt.'
+            : emptyGridKind === 'normal'
+              ? 'Leerer Normal-Stash-Tab erkannt — gespeicherte Tab-Items bereinigt.'
+              : 'Keine belegten PoE2-Stash-Slots im gewählten Bereich erkannt.',
       };
     }
 
@@ -534,14 +542,15 @@ window.ExileLensVision = (() => {
       const margin = secondScore > -1 ? bestScore - secondScore : 1;
 
       let isConfidentMatch = false;
-      if (box.isSmallQuad) {
-        isConfidentMatch = rawScore >= 0.62 || (bestScore >= 0.42 && margin >= 0.025);
+      if (detection.detectionPass === '2B-bright-fallback') {
+        isConfidentMatch = rawScore >= 0.70 || (bestScore >= 0.64 && margin >= 0.08);
+      } else if (box.isSmallQuad) {
+        isConfidentMatch = rawScore >= 0.64 || (bestScore >= 0.54 && margin >= 0.055);
       } else {
         isConfidentMatch =
-          rawScore >= 0.68 ||
-          (bestScore >= 0.56 && margin >= 0.015) ||
-          (bestScore >= 0.44 && margin >= 0.028) ||
-          (bestScore >= 0.37 && margin >= 0.06);
+          rawScore >= 0.63 ||
+          (bestScore >= 0.57 && margin >= 0.032) ||
+          (bestScore >= 0.48 && margin >= 0.065);
       }
       if (!isConfidentMatch) continue;
 
@@ -552,7 +561,11 @@ window.ExileLensVision = (() => {
 
       const idx = matched.length;
       if (digitCrop.hasDigits && digitCrop.dataUrl) {
-        digitCropsToOcr.push({ index: idx, dataUrl: digitCrop.dataUrl });
+        digitCropsToOcr.push({
+          index: idx,
+          dataUrl: digitCrop.dataUrl,
+          maxDigits: digitCrop.maxDigits,
+        });
       }
 
       const unitChaos = Number(entry.chaosValue) || 0;
@@ -622,13 +635,26 @@ window.ExileLensVision = (() => {
     }
 
     const classified = vc.classifyDetectedTab(matched, detection, activeTabId);
+    const emptyGridKind =
+      matched.length === 0 ? vc.detectEmptyGridStashFromRgba(rgba, W, H) : null;
 
     return {
       ok: true,
-      detectedTabId: classified.tabId,
-      detectedSubTab: classified.subTabKey,
-      isQuadTab: detection.isQuadTab,
+      detectedTabId: matched.length === 0 && emptyGridKind ? 'stash' : classified.tabId,
+      detectedSubTab:
+        matched.length === 0 && emptyGridKind === 'quad'
+          ? 'Quad 24×24'
+          : matched.length === 0 && emptyGridKind === 'normal'
+            ? 'Normal 12×12'
+            : classified.subTabKey,
+      isQuadTab: matched.length === 0 ? emptyGridKind === 'quad' : detection.isQuadTab,
+      emptyGridKind,
       items: matched,
+      detectedSlotsCount: boxes.length,
+      detectionPass: detection.detectionPass || '1-indigo',
+      templatesLoadedCount,
+      captureWidth: W,
+      captureHeight: H,
       durationMs: Math.round(performance.now() - t0),
     };
   }

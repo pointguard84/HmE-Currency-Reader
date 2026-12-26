@@ -2,7 +2,7 @@
 <html lang="de">
   <head>
     <meta charset="UTF-8" />
-    <title>ExileLens Summary · Items ≥ 1 Divine</title>
+    <title>ExileLens Summary · Top 15 Items</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -11,7 +11,9 @@
     />
     <style>
       * { box-sizing: border-box; margin: 0; padding: 0; }
-      body {
+      html, body {
+        width: 100vw;
+        height: 100vh;
         background: transparent;
         color: #ebe5d8;
         font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
@@ -19,10 +21,10 @@
         -webkit-font-smoothing: antialiased;
       }
       .shell {
-        width: 470px;
-        height: 620px;
-        background: linear-gradient(180deg, rgba(16, 18, 25, 0.97) 0%, rgba(10, 11, 16, 0.98) 100%);
-        border: 1px solid rgba(200, 155, 60, 0.52);
+        width: 100%;
+        height: 100%;
+        background: linear-gradient(180deg, rgba(16, 18, 25, 0.96) 0%, rgba(10, 11, 16, 0.98) 100%);
+        border: 1px solid rgba(200, 155, 60, 0.54);
         border-radius: 6px;
         box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(232, 198, 125, 0.16);
         display: flex;
@@ -34,8 +36,8 @@
       .shell::after {
         content: "";
         position: absolute;
-        width: 12px;
-        height: 12px;
+        width: 11px;
+        height: 11px;
         pointer-events: none;
         border-color: #c89b3c;
         border-style: solid;
@@ -45,36 +47,40 @@
 
       .header {
         -webkit-app-region: drag;
-        padding: 14px 16px 12px;
+        cursor: move;
+        padding: 9px 14px 8px;
         background: linear-gradient(180deg, #171a24 0%, #12151d 100%);
         border-bottom: 1px solid #262b38;
         display: flex;
         justify-content: space-between;
         align-items: center;
-        gap: 12px;
+        gap: 10px;
+        flex-shrink: 0;
       }
       .header h1 {
         font-family: "Cinzel", Georgia, serif;
-        font-size: 14.5px;
+        font-size: 13.5px;
         font-weight: 700;
         color: #f3e0b5;
         letter-spacing: 0.06em;
+        line-height: 1.15;
       }
       .header p {
-        font-size: 11px;
+        font-size: 10.5px;
         color: #8f96a8;
-        margin-top: 3px;
+        margin-top: 2px;
+        line-height: 1.2;
       }
       .close-btn {
         -webkit-app-region: no-drag;
         background: transparent;
         border: 1px solid transparent;
         color: #8f96a8;
-        font-size: 17px;
+        font-size: 16px;
         line-height: 1;
         cursor: pointer;
-        width: 28px;
-        height: 28px;
+        width: 26px;
+        height: 26px;
         border-radius: 4px;
         display: flex;
         align-items: center;
@@ -88,49 +94,53 @@
       }
 
       .totals {
-        padding: 12px 16px;
+        padding: 8px 14px;
         background: #0e1017;
         border-bottom: 1px solid #222633;
         display: grid;
         grid-template-columns: 1fr 1fr;
-        gap: 14px;
+        gap: 12px;
+        flex-shrink: 0;
       }
       .metric-label {
-        font-size: 11px;
+        font-size: 10.5px;
         color: #8a90a2;
+        line-height: 1.2;
       }
       .metric-main {
         font-family: "JetBrains Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 20px;
+        font-size: 17px;
         font-weight: 700;
         color: #e8c67d;
-        margin-top: 2px;
+        margin-top: 1px;
         line-height: 1.15;
       }
       .metric-sub {
         font-family: "JetBrains Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 11.5px;
+        font-size: 10.5px;
         color: #9ba1b3;
-        margin-top: 2px;
+        margin-top: 1px;
+        line-height: 1.2;
       }
 
       .list-header {
-        padding: 7px 16px;
+        padding: 5px 14px;
         background: #12151e;
         border-bottom: 1px solid #1e222e;
         display: flex;
         justify-content: space-between;
-        font-size: 11px;
+        font-size: 10.5px;
         color: #7d8497;
+        flex-shrink: 0;
       }
 
       .list {
         flex: 1;
         overflow-y: auto;
       }
-      .list::-webkit-scrollbar { width: 6px; }
+      .list::-webkit-scrollbar { width: 5px; }
       .list::-webkit-scrollbar-track { background: #0c0e14; }
       .list::-webkit-scrollbar-thumb { background: #2a3040; border-radius: 3px; }
 
@@ -138,32 +148,33 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 9px 16px;
-        border-bottom: 1px solid #1b1f2a;
-        gap: 10px;
+        padding: 4px 14px;
+        min-height: 36px;
+        border-bottom: 1px solid #181c26;
+        gap: 8px;
         transition: background 120ms ease;
       }
-      .row:hover { background: rgba(200, 155, 60, 0.05); }
+      .row:hover { background: rgba(200, 155, 60, 0.06); }
 
       .left {
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 8px;
         min-width: 0;
         flex: 1;
       }
       .rank {
-        width: 22px;
+        width: 20px;
         text-align: right;
         font-family: "JetBrains Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 11px;
+        font-size: 10.5px;
         color: #70778a;
         flex-shrink: 0;
       }
       .icon-wrap {
-        width: 32px;
-        height: 32px;
+        width: 26px;
+        height: 26px;
         border-radius: 4px;
         background: #0a0c14;
         border: 1px solid #262c3b;
@@ -174,30 +185,32 @@
         overflow: hidden;
       }
       .icon {
-        width: 28px;
-        height: 28px;
+        width: 22px;
+        height: 22px;
         object-fit: contain;
       }
       .icon-fallback {
         font-family: "Cinzel", Georgia, serif;
-        font-size: 12px;
+        font-size: 10.5px;
         color: #c89b3c;
       }
       .info { min-width: 0; flex: 1; }
       .name {
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 600;
         color: #f1ece1;
+        line-height: 1.2;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
       .sub {
-        font-size: 11px;
+        font-size: 10px;
         font-family: "JetBrains Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
         color: #848b9e;
-        margin-top: 2px;
+        margin-top: 1px;
+        line-height: 1.15;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -209,17 +222,21 @@
       .val-div {
         font-family: "JetBrains Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 13px;
+        font-size: 12.5px;
         font-weight: 700;
         color: #e8c67d;
+        line-height: 1.2;
         white-space: nowrap;
+      }
+      .val-div.sub-div {
+        color: #cfd5e3;
       }
       .val-chaos {
         font-family: "JetBrains Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 11px;
+        font-size: 10px;
         color: #8b92a6;
-        margin-top: 1px;
+        line-height: 1.15;
         white-space: nowrap;
       }
 
@@ -239,24 +256,25 @@
       }
 
       .footer {
-        padding: 9px 16px;
+        padding: 6px 14px;
         background: #0b0d12;
         border-top: 1px solid #202430;
-        font-size: 11px;
+        font-size: 10.5px;
         font-family: "JetBrains Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
         color: #7c8396;
         display: flex;
         justify-content: space-between;
         gap: 10px;
+        flex-shrink: 0;
       }
     </style>
   </head>
   <body>
     <div class="shell">
-      <div class="header">
+      <div class="header" title="Titelleiste ziehen zum Verschieben (Position wird gespeichert)">
         <div>
-          <h1>ExileLens · Summary ≥ 1 Divine</h1>
+          <h1>ExileLens · Top 15 Summary</h1>
           <p id="meta">Verbinde mit poe.ninja...</p>
         </div>
         <button class="close-btn" id="closeBtn" title="Schließen" aria-label="Summary schließen">×</button>
@@ -264,9 +282,9 @@
 
       <div class="totals">
         <div>
-          <div class="metric-label">Alle Items ≥ 1 Divine (Summe)</div>
+          <div class="metric-label">Items ≥ 1 Divine (Summe)</div>
           <div class="metric-main" id="overDivMain">0,00 div</div>
-          <div class="metric-sub" id="overDivSub">0 wertvolle Stacks</div>
+          <div class="metric-sub" id="overDivSub">0 Stacks ≥ 1 div</div>
         </div>
         <div>
           <div class="metric-label">Gesamtwert (alle Tabs)</div>
@@ -276,15 +294,15 @@
       </div>
 
       <div class="list-header">
-        <span>Item &amp; Herkunft</span>
+        <span>Top 15 Items &amp; Herkunft</span>
         <span>Summe (div)</span>
       </div>
 
       <div class="list" id="list"></div>
 
       <div class="footer">
-        <span id="countInfo">0 Items ≥ 1 div</span>
-        <span id="posInfo">Position gemerkt</span>
+        <span id="countInfo">Top 15 · 0 Items gesamt</span>
+        <span id="posInfo">Ziehbar · Position gespeichert</span>
       </div>
     </div>
 
@@ -306,11 +324,14 @@
         const divRate = Math.max(1, state.priceCache?.divineToChaos || 1);
         const league = state.priceCache?.league || 'PoE2';
         const hotkey = state.config?.hotkey || 'F9';
-        const pos = state.config?.summaryPosition || { x: 0, y: 0 };
+        const pos = state.config?.summaryPosition;
 
         document.getElementById('meta').textContent =
-          `${league} · Alle Preise in Divine · Hotkey ${hotkey}`;
-        document.getElementById('posInfo').textContent = `Pos ${pos.x}, ${pos.y} · Gespeichert`;
+          `${league} · Ziehbar · Auto bei Stash · Hotkey ${hotkey}`;
+        document.getElementById('posInfo').textContent =
+          pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)
+            ? `Pos ${Math.round(pos.x)}, ${Math.round(pos.y)} · Gespeichert`
+            : 'Zentriert · Ziehbar';
 
         const summary = state.summary || {
           grandTotalChaos: 0,
@@ -318,19 +339,31 @@
           overOneDivTotalChaos: 0,
           overOneDivTotalDivine: 0,
           overOneDivItems: [],
+          topItems: [],
+          displayItems: [],
           totalUniqueItemCount: 0,
           scannedTabCount: 0,
         };
 
-        const items = summary.overOneDivItems || [];
+        const overItems = Array.isArray(summary.overOneDivItems) ? summary.overOneDivItems : [];
+        const items =
+          Array.isArray(summary.displayItems) && summary.displayItems.length > 0
+            ? summary.displayItems
+            : Array.isArray(summary.topItems) && summary.topItems.length > 0
+              ? summary.topItems
+              : overItems;
+
         document.getElementById('overDivMain').textContent = fmtDiv(summary.overOneDivTotalDivine);
-        document.getElementById('overDivSub').textContent = `${items.length} Items ≥ 1,00 div`;
+        document.getElementById('overDivSub').textContent = `${overItems.length} Items ≥ 1,00 div`;
         document.getElementById('grandDivMain').textContent = fmtDiv(summary.grandTotalDivine);
         document.getElementById('grandTabsSub').textContent =
           `${summary.scannedTabCount} Tabs · ${summary.totalUniqueItemCount} Items gesamt`;
 
-        document.getElementById('countInfo').textContent =
-          `${items.length} Items ≥ 1 div · aus ${summary.totalUniqueItemCount} Items`;
+        const shownLabel =
+          items.length > 15
+            ? `${items.length} Items ≥ 1 div (Top 15 sofort sichtbar)`
+            : `Top ${items.length} von ${summary.totalUniqueItemCount} Items`;
+        document.getElementById('countInfo').textContent = shownLabel;
 
         const listEl = document.getElementById('list');
         listEl.textContent = '';
@@ -339,15 +372,10 @@
           const empty = document.createElement('div');
           empty.className = 'empty';
           const h = document.createElement('strong');
-          h.textContent =
-            summary.totalUniqueItemCount > 0
-              ? 'Noch kein Item-Stack über 1 Divine'
-              : 'Noch keine Stash-Tabs erfasst';
+          h.textContent = 'Noch keine Stash-Tabs erfasst';
           const p = document.createElement('span');
           p.textContent =
-            summary.totalUniqueItemCount > 0
-              ? `Aktuell sind ${summary.totalUniqueItemCount} Items erfasst (${fmtDiv(summary.grandTotalDivine)}). Sobald ein Item in Summe mindestens 1,00 div erreicht, erscheint es automatisch hier.`
-              : 'Öffne deine Special- oder Quad-Tabs in Path of Exile 2 — ExileLens speichert jeden Tab automatisch und fasst hier alle Items über 1 Divine zusammen.';
+            'Öffne deine Special- oder Quad-Tabs in Path of Exile 2 — ExileLens speichert jeden Tab automatisch und zeigt hier sofort deine 15 wertvollsten Items.';
           empty.appendChild(h);
           empty.appendChild(p);
           listEl.appendChild(empty);
@@ -407,10 +435,15 @@
           info.appendChild(subEl);
           left.appendChild(info);
 
+          const isOverDiv =
+            typeof item.isOverOneDiv === 'boolean'
+              ? item.isOverOneDiv
+              : Number(item.totalDivine || 0) >= 1;
+
           const vals = document.createElement('div');
           vals.className = 'vals';
           const valDiv = document.createElement('div');
-          valDiv.className = 'val-div';
+          valDiv.className = 'val-div' + (isOverDiv ? '' : ' sub-div');
           valDiv.textContent = fmtDiv(item.totalDivine);
           const valUnit = document.createElement('div');
           valUnit.className = 'val-chaos';

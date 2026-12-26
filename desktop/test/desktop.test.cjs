@@ -149,10 +149,10 @@ test('poeNinja: maps all 11 special tabs, sub-tabs, and future-league items accu
   assert.deepEqual(poeNinja.mapCategoryToTabId('Abyss'), { tabId: 'abyss', subTab: 'Bones & Currencies' });
   assert.deepEqual(poeNinja.mapCategoryToTabId('Delirium'), { tabId: 'delirium', subTab: 'Emotions & Simulacrum' });
   assert.deepEqual(poeNinja.mapCategoryToTabId('Essences'), { tabId: 'essence', subTab: 'Essences' });
-  assert.deepEqual(poeNinja.mapCategoryToTabId('Expedition'), { tabId: 'expedition', subTab: 'Artifacts & Sagas' });
+  assert.deepEqual(poeNinja.mapCategoryToTabId('Expedition'), { tabId: 'expedition', subTab: 'Verisium & Logbooks' });
   assert.deepEqual(poeNinja.mapCategoryToTabId('Fragments', "Medved's Saga"), {
     tabId: 'expedition',
-    subTab: 'Artifacts & Sagas',
+    subTab: 'Verisium & Logbooks',
   });
   assert.deepEqual(poeNinja.mapCategoryToTabId('UniqueFlasks'), { tabId: 'flask', subTab: 'Unique Flasks' });
   assert.deepEqual(poeNinja.mapCategoryToTabId('UniqueCharms'), { tabId: 'flask', subTab: 'Charms' });
@@ -642,17 +642,519 @@ test('updater: handles private GitHub repo (HTTP 404/403) gracefully without err
   assert.equal(updater.validateGitConfig(defaultCfg.updater.repo, defaultCfg.updater.branch).ok, true);
 });
 
-test('v2.3.0 architecture: zero-mouse-lag (no forward:true, no 1Hz desktopCapturer polling) & screenshot-safe (no setContentProtection(true))', () => {
+test('v2.4.0 architecture: zero-mouse-lag (no forward:true), screenshot-safe (no setContentProtection), lossless native ROI capture & media permissions', () => {
   const fs = require('fs');
   const path = require('path');
   const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.cjs'), 'utf8');
   const mainCode = mainSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-  const scannerPath = path.join(__dirname, '..', 'src', 'scanner.html');
+  const scannerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'scanner.html'), 'utf8');
 
-  assert.equal(fs.existsSync(scannerPath), true, 'scanner.html must exist for persistent low-overhead desktop capture');
   assert.equal(/forward\s*:\s*true/.test(mainCode), false, 'overlay must NEVER use setIgnoreMouseEvents(..., { forward: true })');
   assert.equal(/setContentProtection\s*\(\s*true\s*\)/.test(mainCode), false, 'overlay/summary must NEVER enable WDA_EXCLUDEFROMCAPTURE so screenshots work');
+  assert.equal(/exilelens:capture-roi-native/.test(mainCode), true, 'main.cjs must expose lossless native ROI capture');
+  assert.equal(/exilelens:capture-watch-thumb/.test(mainCode), true, 'main.cjs must expose watch thumbnail fallback');
+  assert.equal(/setPermissionRequestHandler/.test(mainCode), true, 'main.cjs must grant local media capture permission');
+  assert.equal(/captureRoiNative/.test(scannerSrc), true, 'scanner.html must use lossless captureRoiNative for item scans');
   assert.equal(updater.resolveUpdatableRelativePath('repo-main/desktop/src/scanner.html'), 'src/scanner.html');
+});
+
+test('summary v2.4.0: pruneDuplicateTabSnapshots prevents 24 orbs from doubling to 48 across duplicate tab keys', () => {
+  const currencyItems = [
+    { name: 'Divine Orb', quantity: 40, unitChaosValue: 150 },
+    { name: 'Perfect Orb of Augmentation', quantity: 24, unitChaosValue: 30 },
+    { name: 'Perfect Orb of Transmutation', quantity: 24, unitChaosValue: 8 },
+    { name: 'Vaal Orb', quantity: 120, unitChaosValue: 2 },
+  ];
+
+  // Simulate bug scenario: the same Currency Tab was previously saved under stash/Normal 12×12
+  // AND under currency/LegacySubTab
+  const tabsCache = {
+    currency: {
+      tabId: 'currency',
+      label: 'Currency Tab',
+      activeSubTab: 'LegacySubTab',
+      subTabs: {
+        LegacySubTab: { items: currencyItems },
+      },
+    },
+    stash: {
+      tabId: 'stash',
+      label: 'Normal / Quad Stash',
+      activeSubTab: 'Normal 12×12',
+      subTabs: {
+        'Normal 12×12': { items: JSON.parse(JSON.stringify(currencyItems)) },
+        'Quad 24×24': {
+          items: [
+            // Genuine distinct Quad tab with different items -> MUST NOT be pruned!
+            { name: 'Chaos Orb', quantity: 180, unitChaosValue: 1 },
+            { name: 'Exalted Orb', quantity: 50, unitChaosValue: 3 },
+          ],
+        },
+      },
+    },
+  };
+
+  const pruned = summary.pruneDuplicateTabSnapshots(tabsCache, 'currency', 'Standard', currencyItems);
+  tabsCache.currency.subTabs.Standard = { items: currencyItems };
+
+  assert.ok(pruned.includes('currency'));
+  assert.ok(pruned.includes('stash'));
+  assert.equal(tabsCache.currency.subTabs.LegacySubTab, undefined);
+  assert.equal(tabsCache.stash.subTabs['Normal 12×12'], undefined);
+  assert.ok(tabsCache.stash.subTabs['Quad 24×24'], 'Distinct Quad tab must be preserved');
+
+  const sum = summary.buildOverOneDivineSummary(tabsCache, 150);
+  const perfAug = sum.overOneDivItems.find((i) => i.name === 'Perfect Orb of Augmentation');
+  assert.ok(perfAug);
+  assert.equal(perfAug.quantity, 24, '24 Perfect Orb of Augmentation must stay 24, NEVER 48!');
+  const divOrb = sum.overOneDivItems.find((i) => i.name === 'Divine Orb');
+  assert.equal(divOrb.quantity, 40, '40 Divine Orb must stay 40, NEVER 80!');
+});
+
+test('visionCore v2.4.0: extractIsolatedStackDigits isolates crisp dark-outlined white digits and rejects icon glare', () => {
+  const w = 100;
+  const h = 100;
+  const rgba = createCanvasBuffer(w, h, [14, 18, 46, 255]);
+
+  // Paint dark outline halo + two crisp white digit strokes ("24"-like blocks) at top-left (x=9..21, y=8..20)
+  for (let py = 6; py <= 22; py++) {
+    for (let px = 7; px <= 23; px++) {
+      const k = (py * w + px) * 4;
+      rgba[k] = 10;
+      rgba[k + 1] = 10;
+      rgba[k + 2] = 12;
+      rgba[k + 3] = 255;
+    }
+  }
+  // Digit 1 at x=9..14, y=8..20
+  for (let py = 8; py <= 20; py++) {
+    for (let px = 9; px <= 14; px++) {
+      const k = (py * w + px) * 4;
+      rgba[k] = 242;
+      rgba[k + 1] = 242;
+      rgba[k + 2] = 242;
+      rgba[k + 3] = 255;
+    }
+  }
+  // Digit 2 at x=16..21, y=8..20
+  for (let py = 8; py <= 20; py++) {
+    for (let px = 16; px <= 21; px++) {
+      const k = (py * w + px) * 4;
+      rgba[k] = 245;
+      rgba[k + 1] = 245;
+      rgba[k + 2] = 245;
+      rgba[k + 3] = 255;
+    }
+  }
+  // Bright icon highlight far to the right (x=36..48, y=10..24) WITHOUT dark outline -> MUST be rejected!
+  for (let py = 10; py <= 24; py++) {
+    for (let px = 36; px <= 48; px++) {
+      const k = (py * w + px) * 4;
+      rgba[k] = 240;
+      rgba[k + 1] = 240;
+      rgba[k + 2] = 240;
+      rgba[k + 3] = 255;
+    }
+  }
+
+  const iso = visionCore.extractIsolatedStackDigits(rgba, w, h, { x: 0, y: 0, w: 72, h: 72, isLarge2x2: false });
+  assert.ok(iso, 'must extract digit bitmap');
+  assert.equal(iso.componentCount, 2, 'must isolate exactly 2 digit components and ignore far icon glare');
+  assert.ok(iso.width <= 20, 'cropped width must tightly bound the 2 digits only');
+});
+
+// =========================================================================
+// 6. v2.5.0 Upgrades: HDR Black-Lift (Pass 2A), Night Light (Pass 2B),
+//    Ultrawide Watch-Thumb & Auto-Hide / Multi-Monitor / Live Diagnostics
+// =========================================================================
+test('visionCore v2.5.0: Pass 2A detects slots under Windows HDR black-level lift (+35)', () => {
+  const w = 700;
+  const h = 700;
+  // HDR lifts black background from (18,18,20) to (53,53,55) and indigo slot from (14,18,46) to (49,53,81)
+  const rgba = createCanvasBuffer(w, h, [53, 53, 55, 255]);
+  for (let i = 0; i < 6; i++) {
+    paintSlot(rgba, w, h, 30 + i * 95, 40, 68, 68, [49, 53, 81], [235, 195, 115]);
+  }
+  const det = visionCore.detectOccupiedSlotsFromRgba(rgba, w, h);
+  assert.equal(det.detectionPass, '2A-relaxed-tint');
+  assert.equal(det.slots.length, 6);
+});
+
+test('visionCore v2.5.0: Pass 2B detects slots under extreme Night Light (B <= R) while rejecting bright desktop', () => {
+  const w = 700;
+  const h = 700;
+  // Extreme Night Light removes blue tint completely: slot bg becomes warm dark (22, 18, 12), icon stays bright
+  const rgba = createCanvasBuffer(w, h, [16, 14, 10, 255]);
+  for (let i = 0; i < 4; i++) {
+    paintSlot(rgba, w, h, 40 + i * 110, 50, 72, 72, [22, 18, 12], [240, 185, 90]);
+  }
+  const det = visionCore.detectOccupiedSlotsFromRgba(rgba, w, h);
+  assert.equal(det.detectionPass, '2B-bright-fallback');
+  assert.equal(det.slots.length, 4);
+
+  // Bright Windows desktop / browser window -> MUST return 0 slots!
+  const brightDesktop = createCanvasBuffer(w, h, [225, 228, 236, 255]);
+  const detDesktop = visionCore.detectOccupiedSlotsFromRgba(brightDesktop, w, h);
+  assert.equal(detDesktop.slots.length, 0);
+});
+
+test('visionCore v2.5.0: detectStashOpenFromThumbnail accepts 24x24 cropped ultrawide ROIs', () => {
+  const tw = 320;
+  const th = 180;
+  // Narrow 32:9 ultrawide ROI (0.08 * 320 = 25px wide, 0.25 * 180 = 45px tall)
+  const roiNorm = { x: 0.02, y: 0.15, w: 0.08, h: 0.25 };
+  const openRgba = createCanvasBuffer(tw, th, [24, 26, 32, 255]);
+  paintSlot(openRgba, tw, th, 8, 30, 10, 10, [14, 20, 52], [210, 175, 95]);
+  paintSlot(openRgba, tw, th, 19, 30, 10, 10, [14, 20, 52], [210, 175, 95]);
+  paintSlot(openRgba, tw, th, 8, 44, 10, 10, [14, 20, 52], [210, 175, 95]);
+  assert.equal(visionCore.detectStashOpenFromThumbnail(openRgba, tw, th, roiNorm, 'rgba').isOpen, true);
+});
+
+test('v2.5.0 architecture: auto-hide on overlapping scan, Spiel-Monitor selector, 320x180 watch-thumb & live ROI diagnostics', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.cjs'), 'utf8');
+  const controlSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'control.html'), 'utf8');
+  const scannerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'scanner.html'), 'utf8');
+
+  assert.equal(/rectsOverlap/.test(mainSrc), true, 'main.cjs must detect overlap between controlWin and ROI');
+  assert.equal(/exilelens:set-display/.test(mainSrc), true, 'main.cjs must support explicit Spiel-Monitor selection');
+  assert.equal(/width:\s*320,\s*height:\s*180/.test(mainSrc), true, 'watch-thumb must be 320x180 for ultrawide monitors');
+  assert.equal(/lastScanDiagnostics/.test(mainSrc), true, 'main.cjs must publish lastScanDiagnostics');
+  assert.equal(/id="displaySelect"/.test(controlSrc), true, 'control.html must render Spiel-Monitor selector');
+  assert.equal(/id="diagThumb"/.test(controlSrc), true, 'control.html must render live ROI diagnostic preview');
+  assert.equal(/hideControlWin/.test(scannerSrc), true, 'scanner.html must request controlWin auto-hide on manual scan');
+});
+
+// =========================================================================
+// 7. v2.6.0 Upgrades: Automatic Linear-to-sRGB Gamma Recovery (Windows 11 HDR / WGC)
+// =========================================================================
+test('visionCore v2.6.0: automatically recovers gamma=2.2 linear-darkened PoE2 slots back to sRGB indigo & digits', () => {
+  const w = 700;
+  const h = 700;
+  const srgb = createCanvasBuffer(w, h, [22, 24, 28, 255]);
+  for (let i = 0; i < 6; i++) {
+    paintSlot(srgb, w, h, 30 + i * 95, 40, 68, 68, [14, 18, 46], [215, 175, 95]);
+  }
+
+  // Apply exact Windows 11 HDR / WGC double-gamma darkening (c' = 255 * (c / 255)^2.2)
+  const linearDark = new Uint8ClampedArray(srgb.length);
+  for (let i = 0; i < srgb.length; i += 4) {
+    linearDark[i] = Math.round(255 * Math.pow(srgb[i] / 255, 2.2));
+    linearDark[i + 1] = Math.round(255 * Math.pow(srgb[i + 1] / 255, 2.2));
+    linearDark[i + 2] = Math.round(255 * Math.pow(srgb[i + 2] / 255, 2.2));
+    linearDark[i + 3] = 255;
+  }
+
+  // Confirm slot background really collapsed to [0, 1, 6] below normal Pass 1 threshold
+  const sampleIdx = (45 * w + 35) * 4;
+  assert.equal(visionCore.isPoe2OccupiedSlotBg(linearDark[sampleIdx], linearDark[sampleIdx + 1], linearDark[sampleIdx + 2]), false);
+  assert.equal(visionCore.isLinearDarkenedIndigoBg(linearDark[sampleIdx], linearDark[sampleIdx + 1], linearDark[sampleIdx + 2]), true);
+
+  const det = visionCore.detectOccupiedSlotsFromRgba(linearDark, w, h);
+  assert.equal(det.detectionPass, '1-linear-srgb-recovered');
+  assert.equal(det.slots.length, 6);
+  assert.ok(det.recoveredRgba instanceof Uint8ClampedArray);
+  assert.equal(det.recoveredRgba.length, linearDark.length);
+  // Recovered slot background must once again satisfy strict sRGB PoE2 indigo!
+  assert.equal(
+    visionCore.isPoe2OccupiedSlotBg(
+      det.recoveredRgba[sampleIdx],
+      det.recoveredRgba[sampleIdx + 1],
+      det.recoveredRgba[sampleIdx + 2]
+    ),
+    true
+  );
+  // Recovered midtone icon art must restore near original sRGB brightness (~215, 175, 95)
+  const artIdx = (74 * w + 64) * 4;
+  assert.ok(det.recoveredRgba[artIdx] >= 195 && det.recoveredRgba[artIdx] <= 235);
+  assert.ok(det.recoveredRgba[artIdx + 1] >= 155 && det.recoveredRgba[artIdx + 1] <= 195);
+});
+
+test('visionCore v2.6.0: detectStashOpenFromThumbnail recognizes gamma=2.2 darkened stash while rejecting black & desktop', () => {
+  const tw = 320;
+  const th = 180;
+  const roiNorm = { x: 0.02, y: 0.1, w: 0.35, h: 0.78 };
+  const srgb = createCanvasBuffer(tw, th, [26, 28, 34, 255]);
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 5; col++) {
+      paintSlot(srgb, tw, th, 12 + col * 18, 26 + row * 20, 14, 14, [14, 18, 46], [200, 170, 95]);
+    }
+  }
+  const linearDark = new Uint8ClampedArray(srgb.length);
+  for (let i = 0; i < srgb.length; i += 4) {
+    linearDark[i] = Math.round(255 * Math.pow(srgb[i] / 255, 2.2));
+    linearDark[i + 1] = Math.round(255 * Math.pow(srgb[i + 1] / 255, 2.2));
+    linearDark[i + 2] = Math.round(255 * Math.pow(srgb[i + 2] / 255, 2.2));
+    linearDark[i + 3] = 255;
+  }
+  assert.equal(visionCore.detectStashOpenFromThumbnail(linearDark, tw, th, roiNorm, 'rgba').isOpen, true);
+  assert.equal(visionCore.detectStashOpenFromThumbnail(createCanvasBuffer(tw, th, [0, 0, 0, 255]), tw, th, roiNorm, 'rgba').isOpen, false);
+  assert.equal(visionCore.detectStashOpenFromThumbnail(createCanvasBuffer(tw, th, [235, 238, 244, 255]), tw, th, roiNorm, 'rgba').isOpen, false);
+});
+
+test('v2.6.0 architecture: poe2Vision applies recoveredRgba canvas & strict 95% icon cache lock', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const visionSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'poe2Vision.js'), 'utf8');
+  const controlSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'control.html'), 'utf8');
+  assert.equal(/detection\.recoveredRgba/.test(visionSrc), true, 'poe2Vision.js must apply recoveredRgba before template matching & OCR');
+  assert.equal(/loadedRatio >= 0\.95/.test(visionSrc), true, 'poe2Vision.js must require >=95% icon load before locking cache key');
+  assert.equal(/1-linear-srgb-recovered/.test(controlSrc), true, 'control.html must label linear-to-sRGB recovery in diagnostics');
+});
+
+// =========================================================================
+// 8. v2.7.0 Upgrades: Verisium Expedition Pricing, Instant Native-Feel Hide,
+//    and Empty Quad/Normal Stash Auto-Cleanup (Zero Ghost Items)
+// =========================================================================
+test('poeNinja v2.7.0: indexes Verisium (Expedition Tab) & PrecursorTablets and maps Verisium to expedition tab', () => {
+  assert.ok(poeNinja.CORE_EXCHANGE_CATEGORIES.includes('Verisium'), 'CORE_EXCHANGE_CATEGORIES must include Verisium');
+  assert.ok(
+    poeNinja.STASH_ITEM_CATEGORIES.some((c) => c.type === 'PrecursorTablets'),
+    'STASH_ITEM_CATEGORIES must include PrecursorTablets'
+  );
+  assert.deepEqual(poeNinja.mapCategoryToTabId('Verisium', 'Exceptional Verisium'), {
+    tabId: 'expedition',
+    subTab: 'Verisium & Logbooks',
+  });
+  assert.deepEqual(poeNinja.mapCategoryToTabId('Verisium', "Olroth's Crest of the Sun"), {
+    tabId: 'expedition',
+    subTab: 'Verisium & Logbooks',
+  });
+  assert.deepEqual(poeNinja.mapCategoryToTabId('Expedition', 'Expedition Logbook'), {
+    tabId: 'expedition',
+    subTab: 'Verisium & Logbooks',
+  });
+  assert.deepEqual(poeNinja.mapCategoryToTabId('PrecursorTablets', 'Delirium Tablet'), {
+    tabId: 'fragments',
+    subTab: 'Tablets',
+  });
+});
+
+test('visionCore v2.7.0: detectEmptyGridStashFromRgba distinguishes empty Quad 24x24, Normal 12x12, and textured Special Tabs', () => {
+  function makeEmptyGrid(w, h, cells) {
+    const rgba = createCanvasBuffer(w, h, [8, 9, 11, 255]);
+    const pitchX = w / cells;
+    const pitchY = h / cells;
+    for (let c = 0; c <= cells; c++) {
+      const x = Math.min(w - 1, Math.round(c * pitchX));
+      for (let y = 0; y < h; y++) {
+        const k = (y * w + x) * 4;
+        rgba[k] = 36;
+        rgba[k + 1] = 38;
+        rgba[k + 2] = 44;
+      }
+    }
+    for (let r = 0; r <= cells; r++) {
+      const y = Math.min(h - 1, Math.round(r * pitchY));
+      for (let x = 0; x < w; x++) {
+        const k = (y * w + x) * 4;
+        rgba[k] = 36;
+        rgba[k + 1] = 38;
+        rgba[k + 2] = 44;
+      }
+    }
+    return rgba;
+  }
+
+  const quadEmpty = makeEmptyGrid(720, 720, 24);
+  const normalEmpty = makeEmptyGrid(720, 720, 12);
+  // Textured stone Special Tab background -> MUST return null (never wipe Special Tabs!)
+  const stoneTab = createCanvasBuffer(720, 720, [52, 54, 58, 255]);
+
+  assert.equal(visionCore.detectEmptyGridStashFromRgba(quadEmpty, 720, 720), 'quad');
+  assert.equal(visionCore.detectEmptyGridStashFromRgba(normalEmpty, 720, 720), 'normal');
+  assert.equal(visionCore.detectEmptyGridStashFromRgba(stoneTab, 720, 720), null);
+});
+
+test('v2.7.0 architecture: instant-hide IPC (<125ms native feel), 8 FPS GPU watcher, maxChan<=1 HDR fix & empty Quad cleanup', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.cjs'), 'utf8');
+  const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'preload.cjs'), 'utf8');
+  const overlaySrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay.html'), 'utf8');
+  const scannerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'scanner.html'), 'utf8');
+  const visionSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'poe2Vision.js'), 'utf8');
+
+  assert.equal(/exilelens:instant-hide-overlay/.test(mainSrc), true, 'main.cjs must expose instant-hide-overlay IPC');
+  assert.equal(/exilelens:instant-hide/.test(preloadSrc), true, 'preload.cjs must forward instant-hide events');
+  assert.equal(/onInstantHide/.test(overlaySrc), true, 'overlay.html must listen to onInstantHide for <1ms hide');
+  assert.equal(/maxFrameRate:\s*8/.test(scannerSrc), true, 'scanner.html must use 8 FPS GPU MediaStreamTrackProcessor');
+  assert.equal(/maxChan\s*<=\s*1/.test(scannerSrc), true, 'scanner.html must only treat <=1 as pure black frame');
+  assert.equal(/TABS_CACHE_SCHEMA_VERSION\s*=\s*5/.test(mainSrc), true, 'main.cjs must bump TABS_CACHE_SCHEMA_VERSION to 5');
+  assert.equal(/emptyGridKind/.test(mainSrc) && /emptyGridKind/.test(visionSrc), true, 'empty Quad/Normal grid auto-clear must be wired end-to-end');
+});
+
+// =========================================================================
+// 9. v2.8.0 Upgrades: Frameless Live Overlay, Perceptual RGB Dark-Tab
+//    Auto-Scan (Abyss / HDR), Centered Auto-Show Top 15 Summary
+// =========================================================================
+test('visionCore v2.8.0: computeRoiSignatureRgb detects dark-to-dark tab switches (Abyss) under gamma=2.2 HDR while staying stable on identical frames', () => {
+  const w = 64;
+  const h = 64;
+  // Two dark tabs in gamma=2.2 HDR (meanLum ~ 3..5): purple Breach vs green Abyss with items
+  const breachSrgb = createCanvasBuffer(w, h, [28, 22, 34, 255]);
+  const abyssSrgb = createCanvasBuffer(w, h, [20, 32, 24, 255]);
+  for (let i = 0; i < 4; i++) {
+    paintSlot(breachSrgb, w, h, 8 + i * 13, 18, 10, 10, [14, 18, 46], [210, 90, 220]);
+    paintSlot(abyssSrgb, w, h, 8 + i * 13, 34, 10, 10, [14, 18, 46], [85, 225, 110]);
+  }
+  const toGamma22 = (src) => {
+    const out = new Uint8ClampedArray(src.length);
+    for (let i = 0; i < src.length; i += 4) {
+      out[i] = Math.round(Math.pow(src[i] / 255, 2.2) * 255);
+      out[i + 1] = Math.round(Math.pow(src[i + 1] / 255, 2.2) * 255);
+      out[i + 2] = Math.round(Math.pow(src[i + 2] / 255, 2.2) * 255);
+      out[i + 3] = 255;
+    }
+    return out;
+  };
+
+  const sigBreachHdr = visionCore.computeRoiSignatureRgb(toGamma22(breachSrgb), w, h, 'rgba');
+  const sigAbyssHdr = visionCore.computeRoiSignatureRgb(toGamma22(abyssSrgb), w, h, 'rgba');
+  const diffSwitch = visionCore.compareRoiSignatures(sigBreachHdr, sigAbyssHdr);
+  assert.equal(diffSwitch.isChanged, true, `HDR dark-tab switch must be detected (got meanDiff=${diffSwitch.meanDiff}, changed=${diffSwitch.changedCells})`);
+
+  const diffSame = visionCore.compareRoiSignatures(sigAbyssHdr, sigAbyssHdr);
+  assert.equal(diffSame.isChanged, false);
+  assert.equal(diffSame.meanDiff, 0);
+});
+
+test('summary v2.8.0: returns Top 15 best items (topItems & displayItems) while keeping overOneDivItems strictly >= 1 Divine', () => {
+  const mockItems = [];
+  for (let i = 1; i <= 20; i++) {
+    // Top 8 items >= 1 Divine (150c..290c), next 12 items < 1 Divine (20c..130c)
+    const totalChaos = i <= 8 ? 300 - i * 15 : 140 - (i - 8) * 10;
+    mockItems.push({
+      name: `Test Currency ${i}`,
+      quantity: 1,
+      unitChaosValue: totalChaos,
+    });
+  }
+  const res = summary.buildOverOneDivineSummary(
+    {
+      currency: {
+        tabId: 'currency',
+        label: 'Currency Tab',
+        subTabs: { Standard: { items: mockItems } },
+      },
+    },
+    150
+  );
+  assert.equal(res.overOneDivItems.length, 8);
+  assert.equal(res.topItems.length, 15);
+  assert.equal(res.displayItems.length, 15, 'displayItems must expand to Top 15 when fewer than 15 items exceed 1 Divine');
+  assert.equal(res.displayItems[0].name, 'Test Currency 1');
+  assert.equal(res.displayItems[0].isOverOneDiv, true);
+  assert.equal(res.displayItems[14].name, 'Test Currency 15');
+  assert.equal(res.displayItems[14].isOverOneDiv, false);
+});
+
+test('v2.8.0 architecture: no ROI frame on live overlay, perceptual RGB watcher, centered draggable auto-show Top 15 Summary', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const overlaySrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay.html'), 'utf8');
+  const scannerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'scanner.html'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.cjs'), 'utf8');
+  const summaryHtmlSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'summary.html'), 'utf8');
+
+  assert.equal(/roi-outline/.test(overlaySrc), false, 'live overlay.html must NOT render any visible ROI outline frame');
+  assert.equal(/computeRoiSignatureRgb/.test(scannerSrc), true, 'scanner.html must use perceptual RGB ROI signatures');
+  assert.equal(/syncSummaryWindowVisibility/.test(mainSrc), true, 'main.cjs must auto-show/hide Summary on Stash visibility changes');
+  assert.equal(/summaryPositionCustomized/.test(mainSrc), true, 'main.cjs must default to centered Summary and persist user drag coordinates');
+  assert.equal(/summaryWin\.showInactive\(\)/.test(mainSrc), true, 'main.cjs must use non-focus-stealing showInactive() for Summary');
+  assert.equal(/Top 15/.test(summaryHtmlSrc), true, 'summary.html must present Top 15 items clearly');
+});
+
+// =========================================================================
+// 10. v2.9.0 Upgrades: Zero-Flicker Hover Tracking (isTabSwitch & isStillOpen),
+//     Strict Stash-Open Verification (No Hover-Open), Bespoke Tray & App Icons
+// =========================================================================
+test('visionCore v2.9.0: compareRoiSignatures distinguishes localized item hover tooltips (isTabSwitch=false) from full tab switches (isTabSwitch=true)', () => {
+  const w = 64;
+  const h = 64;
+  const tabA = createCanvasBuffer(w, h, [22, 26, 28, 255]);
+  for (let r = 0; r < 4; r++) {
+    for (let c = 0; c < 4; c++) {
+      paintSlot(tabA, w, h, 4 + c * 15, 4 + r * 15, 11, 11, [14, 18, 46], [210, 175, 95]);
+    }
+  }
+  const tabAWithTooltip = new Uint8ClampedArray(tabA);
+  for (let y = 14; y < 44; y++) {
+    for (let x = 14; x < 49; x++) {
+      const k = (y * w + x) * 4;
+      const isTextLine = y % 5 === 2 && x > 18 && x < 45;
+      tabAWithTooltip[k] = isTextLine ? 140 : 10;
+      tabAWithTooltip[k + 1] = isTextLine ? 175 : 12;
+      tabAWithTooltip[k + 2] = isTextLine ? 245 : 16;
+      tabAWithTooltip[k + 3] = 255;
+    }
+  }
+  const tabB = createCanvasBuffer(w, h, [44, 30, 42, 255]);
+  for (let i = 0; i < 6; i++) {
+    paintSlot(tabB, w, h, 6 + (i % 3) * 18, 20 + Math.floor(i / 3) * 18, 12, 12, [14, 18, 46], [190, 90, 230]);
+  }
+
+  const sigA = visionCore.computeRoiSignatureRgb(tabA, w, h, 'rgba');
+  const sigTooltip = visionCore.computeRoiSignatureRgb(tabAWithTooltip, w, h, 'rgba');
+  const sigB = visionCore.computeRoiSignatureRgb(tabB, w, h, 'rgba');
+
+  const cmpHover = visionCore.compareRoiSignatures(sigA, sigTooltip);
+  assert.equal(cmpHover.isTabSwitch, false, `Item hover tooltip must NEVER trigger isTabSwitch (got changed=${cmpHover.changedCells}, unchanged=${cmpHover.unchangedCells})`);
+
+  const cmpSwitch = visionCore.compareRoiSignatures(sigA, sigB);
+  assert.equal(cmpSwitch.isTabSwitch, true, `Full tab switch must ALWAYS trigger isTabSwitch (got changed=${cmpSwitch.changedCells}, blocks=${cmpSwitch.blocksChanged}, quads=${cmpSwitch.changedQuadrants})`);
+
+  const hoverOpen = visionCore.detectStashOpenFromThumbnail(tabAWithTooltip, w, h, { x: 0, y: 0, w: 1, h: 1 }, 'rgba');
+  assert.equal(hoverOpen.isStillOpen, true, 'Hovering over an item inside an open Stash must keep isStillOpen=true');
+});
+
+test('visionCore v2.9.0: verifyStashPanelFromRgba rejects bright Hideout scenes even with a stray blue patch and accepts authentic Stash Tabs', () => {
+  const w = 400;
+  const h = 400;
+  const hideout = createCanvasBuffer(w, h, [165, 168, 174, 255]);
+  paintSlot(hideout, w, h, 180, 180, 48, 48, [14, 18, 46], [210, 175, 95]);
+  const verHideout = visionCore.verifyStashPanelFromRgba(hideout, w, h);
+  assert.equal(verHideout.isRealStash, false, 'Bright Hideout must NEVER pass verifyStashPanelFromRgba');
+  assert.equal(verHideout.reason, 'not-dark-stash-frame');
+
+  const stash = createCanvasBuffer(w, h, [22, 24, 28, 255]);
+  for (let i = 0; i < 4; i++) {
+    paintSlot(stash, w, h, 30 + i * 76, 40, 56, 56, [14, 18, 46], [215, 175, 95]);
+  }
+  const verStash = visionCore.verifyStashPanelFromRgba(stash, w, h);
+  assert.equal(verStash.isRealStash, true, 'Authentic PoE2 Stash Tab must pass verifyStashPanelFromRgba');
+  assert.equal(verStash.reason, 'occupied-slots');
+});
+
+test('v2.9.0 architecture: valid PNG/ICO tray & app icon assets, zero SVG tray icons, flicker-free scanner & hover-safe stash gate', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const assetsDir = path.join(__dirname, '..', 'assets');
+
+  const png256 = fs.readFileSync(path.join(assetsDir, 'icon.png'));
+  const tray1x = fs.readFileSync(path.join(assetsDir, 'tray-icon.png'));
+  const tray2x = fs.readFileSync(path.join(assetsDir, 'tray-icon@2x.png'));
+  const ico = fs.readFileSync(path.join(assetsDir, 'icon.ico'));
+
+  assert.equal(png256.subarray(0, 4).toString('hex'), '89504e47', 'icon.png must be a valid PNG');
+  assert.equal(tray1x.subarray(0, 4).toString('hex'), '89504e47', 'tray-icon.png must be a valid PNG');
+  assert.equal(tray2x.subarray(0, 4).toString('hex'), '89504e47', 'tray-icon@2x.png must be a valid PNG');
+  assert.equal(ico.subarray(0, 4).toString('hex'), '00000100', 'icon.ico must be a valid Windows ICO');
+  assert.ok(ico.readUInt16LE(4) >= 4, 'icon.ico must embed multiple DPI sizes (16/24/32/48/64/256)');
+
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.cjs'), 'utf8');
+  const scannerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'scanner.html'), 'utf8');
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+
+  assert.equal(/data:image\/svg\+xml/.test(mainSrc), false, 'main.cjs must NOT pass SVG data URLs to Windows Tray');
+  assert.equal(/loadAppIcon/.test(mainSrc), true, 'main.cjs must load real PNG/ICO icons via loadAppIcon');
+  assert.equal(/icon:\s*loadAppIcon/.test(mainSrc), true, 'controlWin must receive app icon');
+  assert.equal(/isTabSwitch/.test(scannerSrc), true, 'scanner.html must gate instant-hide/rescan on isTabSwitch');
+  assert.equal(/isStillOpen/.test(scannerSrc), true, 'scanner.html must use tooltip-tolerant isStillOpen when stash is open');
+  assert.equal(/verifyStashPanelFromRgba/.test(scannerSrc), true, 'scanner.html must structurally verify stash before opening Summary');
+  assert.ok(Array.isArray(pkg.build?.files) && pkg.build.files.includes('assets/**/*'), 'desktop/package.json must bundle assets/**/*');
+  assert.ok(Array.isArray(pkg.build?.asarUnpack) && pkg.build.asarUnpack.includes('assets/**/*'), 'desktop/package.json must unpack assets/**/* for Windows ICO loading');
 });
 
 

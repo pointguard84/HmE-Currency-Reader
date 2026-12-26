@@ -69,11 +69,14 @@ function buildOverOneDivineSummary(tabsCache, divineToChaosRaw) {
       unitDivine: Number((entry.unitChaos / divineToChaos).toFixed(4)),
       totalChaos: Number(entry.totalChaos.toFixed(2)),
       totalDivine: Number((entry.totalChaos / divineToChaos).toFixed(2)),
+      isOverOneDiv: entry.totalChaos >= divineToChaos,
     }))
     .sort((a, b) => b.totalChaos - a.totalChaos);
 
-  // User requirement: summarize ALL items whose summed value is >= 1 Divine Orb
-  const overOneDivItems = allAggregated.filter((entry) => entry.totalChaos >= divineToChaos);
+  // Summarize ALL items whose summed value is >= 1 Divine Orb AND always expose Top 15 best items
+  const overOneDivItems = allAggregated.filter((entry) => entry.isOverOneDiv);
+  const topItems = allAggregated.slice(0, 15);
+  const displayItems = overOneDivItems.length >= 15 ? overOneDivItems : topItems;
   const overOneDivTotalChaos = Number(
     overOneDivItems.reduce((sum, e) => sum + e.totalChaos, 0).toFixed(2)
   );
@@ -85,12 +88,113 @@ function buildOverOneDivineSummary(tabsCache, divineToChaosRaw) {
     overOneDivTotalChaos,
     overOneDivTotalDivine: Number((overOneDivTotalChaos / divineToChaos).toFixed(2)),
     overOneDivItems,
+    topItems,
+    displayItems,
     totalUniqueItemCount: allAggregated.length,
     totalStackCount,
     scannedTabCount,
   };
 }
 
+const SINGLE_SUBTAB_IDS = new Set([
+  'currency',
+  'ritual',
+  'abyss',
+  'delirium',
+  'essence',
+  'expedition',
+]);
+
+/**
+ * Prevents the same PoE2 stash tab from ever being stored twice under two different
+ * tabId/subTabKey slots (e.g. Currency Tab previously misclassified into Normal Stash
+ * or saved under two sub-tab labels), which would otherwise double item counts in Summary.
+ *
+ * Returns an array of pruned tabIds whose totals should be re-rolled-up.
+ */
+function pruneDuplicateTabSnapshots(tabsCache, targetTabId, targetSubTabKey, incomingItems) {
+  if (!tabsCache || typeof tabsCache !== 'object') return [];
+  const items = Array.isArray(incomingItems) ? incomingItems : [];
+  const prunedTabIds = new Set();
+
+  // 1) Single-subtab Special Tabs may only ever hold ONE canonical subTab snapshot
+  if (SINGLE_SUBTAB_IDS.has(targetTabId) && tabsCache[targetTabId]?.subTabs) {
+    for (const existingKey of Object.keys(tabsCache[targetTabId].subTabs)) {
+      if (existingKey !== targetSubTabKey) {
+        delete tabsCache[targetTabId].subTabs[existingKey];
+        prunedTabIds.add(targetTabId);
+      }
+    }
+  }
+
+  // Build normalized (name -> totalQty) map for incoming scan
+  const incomingMap = new Map();
+  for (const it of items) {
+    const key = String(it?.name || '').trim().toLowerCase();
+    if (!key) continue;
+    const qty = Math.max(1, Math.round(Number(it.quantity) || 1));
+    incomingMap.set(key, (incomingMap.get(key) || 0) + qty);
+  }
+  if (incomingMap.size < 2) {
+    return Array.from(prunedTabIds);
+  }
+
+  // 2) Cross-tab duplicate snapshot guard: remove any OTHER (tabId, subTabKey) whose
+  //    item set and stack quantities match >= 75% of the incoming scan.
+  for (const [otherTabId, otherTab] of Object.entries(tabsCache)) {
+    if (!otherTab || !otherTab.subTabs || typeof otherTab.subTabs !== 'object') continue;
+    for (const [otherSubKey, otherSub] of Object.entries(otherTab.subTabs)) {
+      if (otherTabId === targetTabId && otherSubKey === targetSubTabKey) continue;
+      const otherItems = Array.isArray(otherSub?.items) ? otherSub.items : [];
+      if (otherItems.length < 2) continue;
+
+      const otherMap = new Map();
+      for (const it of otherItems) {
+        const key = String(it?.name || '').trim().toLowerCase();
+        if (!key) continue;
+        const qty = Math.max(1, Math.round(Number(it.quantity) || 1));
+        otherMap.set(key, (otherMap.get(key) || 0) + qty);
+      }
+
+      const minUnique = Math.min(incomingMap.size, otherMap.size);
+      const maxUnique = Math.max(incomingMap.size, otherMap.size);
+      // Require strong cardinality similarity unless one is a stash fallback
+      const isStashFallback = otherTabId === 'stash' || targetTabId === 'stash' || otherTabId === targetTabId;
+      if (minUnique < (isStashFallback ? 2 : 3)) continue;
+      if (minUnique / maxUnique < 0.65) continue;
+
+      let nameOverlap = 0;
+      let qtyCloseMatch = 0;
+      for (const [k, qty] of incomingMap.entries()) {
+        if (otherMap.has(k)) {
+          nameOverlap++;
+          const oQty = otherMap.get(k);
+          const tol = Math.max(1, Math.round(Math.max(qty, oQty) * 0.1));
+          if (Math.abs(qty - oQty) <= tol) {
+            qtyCloseMatch++;
+          }
+        }
+      }
+
+      const overlapRatio = nameOverlap / minUnique;
+      const qtyRatio = nameOverlap > 0 ? qtyCloseMatch / nameOverlap : 0;
+      if (overlapRatio >= 0.75 && qtyRatio >= 0.75) {
+        delete otherTab.subTabs[otherSubKey];
+        if (otherTab.activeSubTab === otherSubKey) {
+          const remaining = Object.keys(otherTab.subTabs);
+          otherTab.activeSubTab = remaining[0] || 'Standard';
+        }
+        prunedTabIds.add(otherTabId);
+      }
+    }
+  }
+
+  return Array.from(prunedTabIds);
+}
+
 module.exports = {
+  SINGLE_SUBTAB_IDS,
   buildOverOneDivineSummary,
+  pruneDuplicateTabSnapshots,
 };
+

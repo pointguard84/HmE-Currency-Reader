@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -45,7 +46,7 @@ const {
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
-const USER_AGENT = 'ExileLens-PoE2-Desktop-Portal/2.3 (+https://poe.ninja/poe2)';
+const USER_AGENT = 'ExileLens-PoE2-Desktop-Portal/2.9 (+https://poe.ninja/poe2)';
 
 const DESKTOP_APP_ALLOWLIST = [
   'package.json',
@@ -53,6 +54,10 @@ const DESKTOP_APP_ALLOWLIST = [
   'START_EXILELENS.bat',
   'BUILD_EXE.bat',
   'README.md',
+  'assets/icon.ico',
+  'assets/icon.png',
+  'assets/tray-icon.png',
+  'assets/tray-icon@2x.png',
   'src/main.cjs',
   'src/preload.cjs',
   'src/poeNinja.cjs',
@@ -98,25 +103,35 @@ let cachedStatus: {
 
 const PORTABLE_EXE_FILENAME = 'ExileLens-PoE2-Portable.exe';
 const PORTABLE_EXE_PATH = path.resolve(__dirname, 'desktop', 'dist', PORTABLE_EXE_FILENAME);
+const EXE_DOWNLOAD_CHUNK_BYTES = 6 * 1024 * 1024; // 6 MiB chunks safely under Cloud Run's 32 MiB HTTP/1.1 limit
+const EXE_MAX_CHUNK_BYTES = 8 * 1024 * 1024;
+
+let cachedExeMeta: {
+  mtimeMs: number;
+  size: number;
+  sha256: string;
+} | null = null;
 
 function readDesktopVersion(): string {
   try {
     const pkgPath = path.resolve(__dirname, 'desktop', 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
-    return pkg.version || '2.1.0';
+    return pkg.version || '2.9.0';
   } catch {
-    return '2.1.0';
+    return '2.9.0';
   }
 }
 
-function getPortableExeInfo(): {
+function getPortableExeInfo(includeHash = false): {
   portableExeReady: boolean;
   portableExeSizeBytes: number;
   portableExeFilename: string;
+  portableExeSha256?: string;
 } {
   try {
     const stat = fs.statSync(PORTABLE_EXE_PATH);
     if (!stat.isFile() || stat.size < 1024 * 1024) {
+      cachedExeMeta = null;
       return { portableExeReady: false, portableExeSizeBytes: 0, portableExeFilename: PORTABLE_EXE_FILENAME };
     }
     const fd = fs.openSync(PORTABLE_EXE_PATH, 'r');
@@ -127,12 +142,40 @@ function getPortableExeInfo(): {
       fs.closeSync(fd);
     }
     const isPe = magic[0] === 0x4d && magic[1] === 0x5a; // 'MZ'
+    if (!isPe) {
+      cachedExeMeta = null;
+      return { portableExeReady: false, portableExeSizeBytes: 0, portableExeFilename: PORTABLE_EXE_FILENAME };
+    }
+
+    let sha256: string | undefined;
+    if (includeHash) {
+      if (cachedExeMeta && cachedExeMeta.mtimeMs === stat.mtimeMs && cachedExeMeta.size === stat.size) {
+        sha256 = cachedExeMeta.sha256;
+      } else {
+        const hash = crypto.createHash('sha256');
+        const hfd = fs.openSync(PORTABLE_EXE_PATH, 'r');
+        const buf = Buffer.alloc(1024 * 1024);
+        try {
+          let bytesRead = 0;
+          while ((bytesRead = fs.readSync(hfd, buf, 0, buf.length, null)) > 0) {
+            hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+          }
+        } finally {
+          fs.closeSync(hfd);
+        }
+        sha256 = hash.digest('hex');
+        cachedExeMeta = { mtimeMs: stat.mtimeMs, size: stat.size, sha256 };
+      }
+    }
+
     return {
-      portableExeReady: isPe,
-      portableExeSizeBytes: isPe ? stat.size : 0,
+      portableExeReady: true,
+      portableExeSizeBytes: stat.size,
       portableExeFilename: PORTABLE_EXE_FILENAME,
+      ...(sha256 ? { portableExeSha256: sha256 } : {}),
     };
   } catch {
+    cachedExeMeta = null;
     return { portableExeReady: false, portableExeSizeBytes: 0, portableExeFilename: PORTABLE_EXE_FILENAME };
   }
 }
@@ -235,8 +278,27 @@ async function startServer() {
     }
   });
 
-  app.get('/api/download-desktop-exe', (_req, res) => {
-    const exeInfo = getPortableExeInfo();
+  app.get('/api/download-desktop-exe/meta', (_req, res) => {
+    const exeInfo = getPortableExeInfo(true);
+    res.setHeader('Cache-Control', 'no-store');
+    if (!exeInfo.portableExeReady) {
+      res.status(404).json({
+        ready: false,
+        error: 'Portable .exe ist aktuell nicht gebaut. Nutze das .zip-Paket mit BUILD_EXE.bat.',
+      });
+      return;
+    }
+    res.json({
+      ready: true,
+      filename: exeInfo.portableExeFilename,
+      sizeBytes: exeInfo.portableExeSizeBytes,
+      sha256: exeInfo.portableExeSha256,
+      chunkSize: EXE_DOWNLOAD_CHUNK_BYTES,
+    });
+  });
+
+  app.get('/api/download-desktop-exe', (req, res) => {
+    const exeInfo = getPortableExeInfo(false);
     if (!exeInfo.portableExeReady) {
       res.status(404).json({
         error: 'Portable .exe ist aktuell nicht gebaut. Nutze das .zip-Paket mit BUILD_EXE.bat.',
@@ -244,14 +306,63 @@ async function startServer() {
       return;
     }
 
-    res.status(200);
+    const totalSize = exeInfo.portableExeSizeBytes;
+    const rawOffset = req.query.offset;
+    const rawLength = req.query.length;
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
+
+    let start = 0;
+    let end = totalSize - 1;
+    let isPartial = false;
+
+    if (rawOffset !== undefined || rawLength !== undefined) {
+      const parsedOffset = Number.parseInt(String(rawOffset ?? '0'), 10);
+      const parsedLength = Number.parseInt(String(rawLength ?? String(EXE_DOWNLOAD_CHUNK_BYTES)), 10);
+      if (
+        !Number.isFinite(parsedOffset) ||
+        parsedOffset < 0 ||
+        parsedOffset >= totalSize ||
+        !Number.isFinite(parsedLength) ||
+        parsedLength <= 0
+      ) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).json({
+          error: 'Ungültiger Byte-Bereich für Chunk-Download.',
+        });
+        return;
+      }
+      const clampedLen = Math.min(parsedLength, EXE_MAX_CHUNK_BYTES);
+      start = parsedOffset;
+      end = Math.min(totalSize - 1, start + clampedLen - 1);
+      isPartial = true;
+    } else if (rangeHeader) {
+      const m = /^bytes=(\d+)-(\d*)$/i.exec(rangeHeader);
+      if (!m) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      start = Number.parseInt(m[1], 10);
+      const reqEnd = m[2] ? Number.parseInt(m[2], 10) : Math.min(totalSize - 1, start + EXE_DOWNLOAD_CHUNK_BYTES - 1);
+      if (!Number.isFinite(start) || !Number.isFinite(reqEnd) || start < 0 || start >= totalSize || reqEnd < start) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      end = Math.min(totalSize - 1, reqEnd, start + EXE_MAX_CHUNK_BYTES - 1);
+      isPartial = true;
+    }
+
+    const chunkLength = end - start + 1;
+    res.status(isPartial ? 206 : 200);
+    res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('Content-Disposition', `attachment; filename="${PORTABLE_EXE_FILENAME}"`);
-    res.setHeader('Content-Length', String(exeInfo.portableExeSizeBytes));
+    res.setHeader('Content-Length', String(chunkLength));
+    if (isPartial) {
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+    }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store, no-transform');
 
-    const stream = fs.createReadStream(PORTABLE_EXE_PATH);
+    const stream = fs.createReadStream(PORTABLE_EXE_PATH, { start, end });
     stream.on('error', (err) => {
       console.error('[/api/download-desktop-exe] Stream error:', err);
       if (!res.headersSent) {

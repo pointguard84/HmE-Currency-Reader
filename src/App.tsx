@@ -107,14 +107,15 @@ export default function App() {
   }, []);
 
   /**
-   * Verified Blob download (works reliably inside iframes where direct `<a download>` can produce 0-byte files).
-   * Validates magic bytes (PK\x03\x04 for .zip, MZ for .exe) before triggering browser save.
+   * Verified Blob download (works reliably inside iframes & behind Cloud Run's 32 MiB HTTP limit).
+   * - Portable .exe: downloads in 6 MB verified chunks with 3x retry per chunk, validates MZ PE header
+   *   and full SHA-256 checksum before saving.
+   * - .zip source package: validates PK\x03\x04 signature before saving.
    */
   const triggerVerifiedDownload = async (kind: 'exe' | 'zip') => {
     if (downloadState.target !== null) return;
 
-    const url = kind === 'exe' ? '/api/download-desktop-exe' : '/api/download-desktop-app';
-    const filename =
+    let filename =
       kind === 'exe'
         ? status?.portableExeFilename || 'ExileLens-PoE2-Portable.exe'
         : 'ExileLens-PoE2-Desktop.zip';
@@ -124,65 +125,135 @@ export default function App() {
       target: kind,
       loadedBytes: 0,
       totalBytes: kind === 'exe' ? status?.portableExeSizeBytes || 0 : 0,
-      message: kind === 'exe' ? 'Lade Portable .exe...' : 'Erstelle & prüfe .zip-Archiv...',
+      message: kind === 'exe' ? 'Prüfe Portable .exe & starte Chunk-Download…' : 'Erstelle & prüfe .zip-Archiv…',
       error: null,
     });
 
     try {
-      const res = await fetch(url, {
-        method: 'GET',
-        credentials: 'same-origin',
-        cache: 'no-store',
-      });
-      if (!res.ok) {
-        throw new Error(`Server meldete HTTP ${res.status}`);
-      }
-
-      const contentLength = Number(res.headers.get('content-length') || 0);
       let bytes: Uint8Array;
 
-      if (res.body && typeof res.body.getReader === 'function') {
-        const reader = res.body.getReader();
-        const chunks: Uint8Array[] = [];
-        let received = 0;
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value && value.byteLength > 0) {
-            chunks.push(value);
-            received += value.byteLength;
-            setDownloadState((prev) => ({
-              ...prev,
-              loadedBytes: received,
-              totalBytes: contentLength || prev.totalBytes,
-            }));
-          }
+      if (kind === 'exe') {
+        const metaRes = await fetch('/api/download-desktop-exe/meta', {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        if (!metaRes.ok) {
+          throw new Error(`Portable .exe nicht bereit (HTTP ${metaRes.status})`);
+        }
+        const meta = (await metaRes.json()) as {
+          ready: boolean;
+          filename?: string;
+          sizeBytes: number;
+          sha256?: string;
+          chunkSize?: number;
+        };
+        if (!meta.ready || !Number.isFinite(meta.sizeBytes) || meta.sizeBytes < 1024 * 1024) {
+          throw new Error('Portable .exe-Metadaten ungültig.');
         }
 
-        bytes = new Uint8Array(received);
+        if (meta.filename) filename = meta.filename;
+        const totalBytes = meta.sizeBytes;
+        const chunkSize = Math.min(Math.max(1024 * 1024, meta.chunkSize || 6 * 1024 * 1024), 8 * 1024 * 1024);
+        const totalChunks = Math.ceil(totalBytes / chunkSize);
+        bytes = new Uint8Array(totalBytes);
+
+        setDownloadState({
+          target: 'exe',
+          loadedBytes: 0,
+          totalBytes,
+          message: `Lade Portable .exe (0 / ${totalChunks} Pakete)…`,
+          error: null,
+        });
+
         let offset = 0;
-        for (const chunk of chunks) {
-          bytes.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
-      } else {
-        bytes = new Uint8Array(await res.arrayBuffer());
-      }
+        let chunkIdx = 0;
+        while (offset < totalBytes) {
+          const reqLen = Math.min(chunkSize, totalBytes - offset);
+          let chunkBuf: Uint8Array | null = null;
+          let lastErr: Error | null = null;
 
-      if (bytes.byteLength < 1024) {
-        throw new Error('Die heruntergeladene Datei ist unerwartet klein oder leer.');
-      }
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              const chunkRes = await fetch(
+                `/api/download-desktop-exe?offset=${offset}&length=${reqLen}`,
+                {
+                  method: 'GET',
+                  credentials: 'same-origin',
+                  cache: 'no-store',
+                }
+              );
+              if (chunkRes.status !== 206 && chunkRes.status !== 200) {
+                throw new Error(`Chunk ${chunkIdx + 1} HTTP ${chunkRes.status}`);
+              }
+              const arr = new Uint8Array(await chunkRes.arrayBuffer());
+              if (arr.byteLength !== reqLen) {
+                throw new Error(
+                  `Unvollständiger Chunk ${chunkIdx + 1} (${arr.byteLength} statt ${reqLen} Bytes)`
+                );
+              }
+              chunkBuf = arr;
+              break;
+            } catch (err) {
+              lastErr = err instanceof Error ? err : new Error('Chunk-Übertragung fehlgeschlagen');
+              if (attempt < 2) {
+                await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+              }
+            }
+          }
 
-      if (kind === 'zip') {
-        // Verify PKZIP Local File Header signature: PK\x03\x04
-        if (bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
-          throw new Error('ZIP-Signaturprüfung fehlgeschlagen (kein gültiges PKZIP-Archiv).');
+          if (!chunkBuf) {
+            throw lastErr || new Error(`Chunk ${chunkIdx + 1} fehlgeschlagen.`);
+          }
+
+          bytes.set(chunkBuf, offset);
+          offset += reqLen;
+          chunkIdx++;
+
+          setDownloadState({
+            target: 'exe',
+            loadedBytes: offset,
+            totalBytes,
+            message: `Lade Portable .exe (${chunkIdx} / ${totalChunks} Pakete · ${formatBytes(offset)} / ${formatBytes(totalBytes)})…`,
+            error: null,
+          });
         }
-      } else {
+
         // Verify Windows PE Executable signature: MZ (0x4D 0x5A)
         if (bytes[0] !== 0x4d || bytes[1] !== 0x5a) {
           throw new Error('EXE-Signaturprüfung fehlgeschlagen (keine gültige Windows-Anwendung).');
+        }
+
+        // Verify full SHA-256 checksum when Web Crypto subtle API is available
+        if (meta.sha256 && window.crypto?.subtle?.digest) {
+          setDownloadState((prev) => ({
+            ...prev,
+            message: 'Prüfe SHA-256 Integrität der Portable .exe…',
+          }));
+          const digestBuf = await window.crypto.subtle.digest('SHA-256', bytes.buffer as ArrayBuffer);
+          const actualHash = Array.from(new Uint8Array(digestBuf))
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('');
+          if (actualHash !== meta.sha256.toLowerCase()) {
+            throw new Error('SHA-256 Integritätsprüfung fehlgeschlagen — bitte erneut herunterladen.');
+          }
+        }
+      } else {
+        const res = await fetch('/api/download-desktop-app', {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        if (!res.ok) {
+          throw new Error(`Server meldete HTTP ${res.status}`);
+        }
+        bytes = new Uint8Array(await res.arrayBuffer());
+        if (bytes.byteLength < 1024) {
+          throw new Error('Die heruntergeladene ZIP-Datei ist unerwartet klein oder leer.');
+        }
+        // Verify PKZIP Local File Header signature: PK\x03\x04
+        if (bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
+          throw new Error('ZIP-Signaturprüfung fehlgeschlagen (kein gültiges PKZIP-Archiv).');
         }
       }
 
@@ -216,7 +287,7 @@ export default function App() {
   };
 
   const tabs = status?.tabs && status.tabs.length > 0 ? status.tabs : FALLBACK_TABS;
-  const appVersion = status?.appVersion || '2.3.0';
+  const appVersion = status?.appVersion || '2.9.0';
   const league = status?.league || (loading ? 'Lade Liga…' : 'Standard');
   const totalItems = status?.totalItems ?? 0;
   const exeReady = Boolean(status?.portableExeReady);
@@ -446,10 +517,10 @@ export default function App() {
           </div>
           <div className="rounded-xl border border-[#232836] bg-[#11141D] p-5">
             <Layers className="h-5 w-5 text-[#E8C67D]" />
-            <h3 className="mt-3 text-sm font-semibold text-[#F2DFB4]">Summary ab 1 Divine</h3>
+            <h3 className="mt-3 text-sm font-semibold text-[#F2DFB4]">Top 15 Summary beim Öffnen</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-[#9DA4B4]">
-              Speichert alle Tab-Werte dauerhaft lokal und aktualisiert nur bei echtem Scan oder
-              Preisänderung. Per Hotkey erscheinen alle Items ≥ 1 Divine.
+              Erscheint automatisch mittig (ziehbar &amp; gespeichert), sobald die Truhe offen ist,
+              und zeigt sofort deine 15 wertvollsten Items tab-übergreifend.
             </p>
           </div>
           <div className="rounded-xl border border-[#232836] bg-[#11141D] p-5">

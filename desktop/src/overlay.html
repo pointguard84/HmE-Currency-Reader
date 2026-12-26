@@ -14,13 +14,6 @@
         user-select: none;
         font-family: "JetBrains Mono", Consolas, monospace;
       }
-      #roi-outline {
-        position: fixed;
-        border: 1px dashed rgba(200, 155, 60, 0.24);
-        border-radius: 2px;
-        pointer-events: none;
-        display: none;
-      }
       .price-tag {
         position: fixed;
         pointer-events: none;
@@ -55,19 +48,17 @@
     </style>
   </head>
   <body>
-    <div id="roi-outline"></div>
     <div id="slots"></div>
 
     <script>
       /**
-       * 100% pure lightweight click-through overlay renderer.
-       * Zero screen capture, zero canvas work, zero mouse events -> 0.00 ms input latency.
+       * 100% pure lightweight click-through overlay renderer (v2.9.0).
+       * Zero screen capture, zero canvas work, zero mouse events, zero ROI border frame.
        * Positions every price tag using exact normalized display fractions (nx, ny, nw, nh)
        * and normalized ROI fractions (xPct, bottomYPct, wPct) so alignment stays pixel-perfect
        * across Windows 100%/125%/150%/200% DPI scaling and multi-monitor setups.
        */
       const api = window.exileLensDesktop;
-      const roiEl = document.getElementById('roi-outline');
       const slotsEl = document.getElementById('slots');
 
       let currentState = null;
@@ -146,21 +137,11 @@
         lastRenderKey = key;
 
         if (key === 'HIDDEN') {
-          roiEl.style.display = 'none';
           slotsEl.textContent = '';
           return;
         }
 
         const roiBox = resolveRoiViewportBox(currentState.config?.roi);
-        if (roiBox && roiBox.width > 0 && roiBox.height > 0) {
-          roiEl.style.display = 'block';
-          roiEl.style.left = Math.round(roiBox.x) + 'px';
-          roiEl.style.top = Math.round(roiBox.y) + 'px';
-          roiEl.style.width = Math.round(roiBox.width) + 'px';
-          roiEl.style.height = Math.round(roiBox.height) + 'px';
-        } else {
-          roiEl.style.display = 'none';
-        }
 
         const items = resolveLiveItems(currentState);
         const divineRate = Math.max(1, currentState.priceCache?.divineToChaos || 1);
@@ -219,6 +200,12 @@
       };
 
       if (api) {
+        if (typeof api.onInstantHide === 'function') {
+          api.onInstantHide(() => {
+            lastRenderKey = 'HIDDEN';
+            slotsEl.textContent = '';
+          });
+        }
         api.onState((state) => {
           currentState = state;
           renderOverlay();

@@ -1,6 +1,6 @@
 'use strict';
 
-const POE_NINJA_USER_AGENT = 'ExileLens-PoE2-Desktop/2.2 (+https://poe.ninja/poe2)';
+const POE_NINJA_USER_AGENT = 'ExileLens-PoE2-Desktop/2.9 (+https://poe.ninja/poe2)';
 const TRUSTED_ICON_HOSTS = new Set(['assets.poe.ninja', 'web.poecdn.com', 'poe.ninja']);
 const ALLOWED_LEAGUE_RE = /^[a-zA-Z0-9 _'-]{1,64}$/;
 const ALLOWED_CATEGORY_RE = /^[a-zA-Z0-9_-]{2,48}$/;
@@ -20,7 +20,7 @@ const SPECIAL_TABS = [
   { id: 'abyss', label: 'Abyss Tab', shortLabel: 'Abyss', subTabs: ['Bones & Currencies'] },
   { id: 'delirium', label: 'Delirium Tab', shortLabel: 'Delirium', subTabs: ['Emotions & Simulacrum'] },
   { id: 'essence', label: 'Essence Tab', shortLabel: 'Essence', subTabs: ['Essences'] },
-  { id: 'expedition', label: 'Expedition Tab', shortLabel: 'Expedition', subTabs: ['Artifacts & Coinage'] },
+  { id: 'expedition', label: 'Expedition Tab', shortLabel: 'Expedition', subTabs: ['Verisium & Logbooks'] },
   { id: 'flask', label: 'Flask & Charm Tab', shortLabel: 'Flask', subTabs: ['Unique Flasks', 'Charms'] },
   { id: 'stash', label: 'Normal / Quad Stash', shortLabel: 'Stash / Quad', subTabs: ['Normal 12×12', 'Quad 24×24'] },
 ];
@@ -40,6 +40,7 @@ const CORE_EXCHANGE_CATEGORIES = [
   'Delirium',
   'Essences',
   'Expedition',
+  'Verisium',
 ];
 
 /**
@@ -72,6 +73,7 @@ const STASH_ITEM_CATEGORIES = [
   { type: 'UniqueCharms', tabId: 'flask', subTab: 'Charms', aspect: 'square' },
   { type: 'UniqueJewels', tabId: 'stash', subTab: 'Unique Jewels', aspect: 'square' },
   { type: 'UniqueTablets', tabId: 'fragments', subTab: 'Tablets', aspect: 'square' },
+  { type: 'PrecursorTablets', tabId: 'fragments', subTab: 'Tablets', aspect: 'square' },
 ];
 
 function normalizeKey(name) {
@@ -101,8 +103,16 @@ function mapCategoryToTabId(category, itemName = '') {
   if (c === 'uniquetablets' || c === 'tablets' || c === 'precursortablets') {
     return { tabId: 'fragments', subTab: 'Tablets' };
   }
-  if (n.endsWith("'s saga") || n.includes('expedition') || n.includes('logbook')) {
-    return { tabId: 'expedition', subTab: 'Artifacts & Sagas' };
+  if (
+    c === 'expedition' ||
+    c === 'logbooks' ||
+    c === 'verisium' ||
+    n.endsWith("'s saga") ||
+    n.includes('expedition') ||
+    n.includes('logbook') ||
+    n.includes('verisium')
+  ) {
+    return { tabId: 'expedition', subTab: 'Verisium & Logbooks' };
   }
   if (c === 'fragments' || c === 'waystones') {
     return { tabId: 'fragments', subTab: c === 'fragments' ? 'Fragments' : category };
@@ -124,7 +134,6 @@ function mapCategoryToTabId(category, itemName = '') {
   if (c === 'abyss') return { tabId: 'abyss', subTab: 'Bones & Currencies' };
   if (c === 'delirium' || c === 'distilledemotions') return { tabId: 'delirium', subTab: 'Emotions & Simulacrum' };
   if (c === 'essences') return { tabId: 'essence', subTab: 'Essences' };
-  if (c === 'expedition' || c === 'logbooks') return { tabId: 'expedition', subTab: 'Artifacts & Sagas' };
   if (c === 'uniqueflasks' || c === 'flasks') return { tabId: 'flask', subTab: 'Unique Flasks' };
   if (c === 'uniquecharms' || c === 'charms') return { tabId: 'flask', subTab: 'Charms' };
   if (c === 'uniquejewels' || c === 'jewels') return { tabId: 'stash', subTab: 'Unique Jewels' };

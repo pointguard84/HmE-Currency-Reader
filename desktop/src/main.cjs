@@ -10,6 +10,7 @@ const {
   Menu,
   nativeImage,
   screen,
+  session,
   Tray,
 } = require('electron');
 const crypto = require('crypto');
@@ -21,7 +22,7 @@ const {
   normalizeKey,
   computePriceSnapshotHash,
 } = require('./poeNinja.cjs');
-const { buildOverOneDivineSummary } = require('./summary.cjs');
+const { buildOverOneDivineSummary, pruneDuplicateTabSnapshots } = require('./summary.cjs');
 const {
   checkForGitUpdate,
   applyGitUpdate,
@@ -33,12 +34,13 @@ const {
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.3.0';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.9.0';
   } catch {
-    return '2.3.0';
+    return '2.9.0';
   }
 })();
 
+const TABS_CACHE_SCHEMA_VERSION = 5;
 const OCR_IDLE_TIMEOUT_MS = 60_000; // Free ~150 MB RAM when idle in background
 
 function getDataPaths() {
@@ -71,6 +73,14 @@ function writeJsonSafe(filePath, data) {
   } catch (err) {
     console.error('[ExileLens] Cache write error:', err.message);
   }
+}
+
+function persistTabsCache() {
+  if (!paths?.tabs || !tabsCache) return;
+  writeJsonSafe(paths.tabs, {
+    _meta: { schemaVersion: TABS_CACHE_SCHEMA_VERSION, updatedAt: new Date().toISOString() },
+    ...tabsCache,
+  });
 }
 
 function createEmptyTabs() {
@@ -148,10 +158,14 @@ let activeTabId = 'currency';
 let overlayEnabled = true;
 let stashOpen = false;
 let overlayCaptureMuted = false;
+let summaryDismissedForSession = false;
+let summaryManualOverride = false;
+let summaryProgrammaticMove = false;
 let isScanning = false;
 let scanWatchdogTimer = null;
 let isUpdating = false;
-let lastScanStatus = 'Standby — Overlay erscheint automatisch, sobald dein PoE2 Stash geöffnet ist.';
+let lastScanStatus = 'Standby — Overlay & Summary erscheinen automatisch, sobald dein PoE2 Stash geöffnet ist.';
+let lastScanDiagnostics = null;
 let lastError = null;
 
 // Lazy OCR worker with automatic idle memory release
@@ -181,10 +195,21 @@ let tray = null;
 
 function buildStatePayload() {
   const divineRate = priceCache?.divineToChaos || 1;
+  const allDisplays = screen.getAllDisplays();
+  const primaryId = screen.getPrimaryDisplay().id;
   const targetDisplay = resolveTargetDisplay(config?.roi?.displayId);
   return {
     appVersion: PKG_VERSION,
     config,
+    displays: allDisplays.map((d, idx) => ({
+      id: d.id,
+      index: idx + 1,
+      isPrimary: d.id === primaryId,
+      width: d.bounds.width,
+      height: d.bounds.height,
+      scaleFactor: d.scaleFactor || 1,
+      label: `Monitor ${idx + 1}${d.id === primaryId ? ' (Haupt)' : ''} · ${d.bounds.width}×${d.bounds.height}`,
+    })),
     displayBounds: {
       id: targetDisplay.id,
       ...targetDisplay.bounds,
@@ -201,6 +226,7 @@ function buildStatePayload() {
     stashOpen,
     isScanning,
     lastScanStatus,
+    lastScanDiagnostics,
     lastError,
     updateState,
     specialTabs: SPECIAL_TABS,
@@ -226,6 +252,81 @@ function syncOverlayWindowBounds() {
   overlayWin.setBounds(disp.bounds, false);
 }
 
+function getSummaryWindowSize(disp) {
+  const workH = disp?.workAreaSize?.height || disp?.bounds?.height || 1080;
+  return {
+    width: 470,
+    height: Math.min(710, Math.max(540, workH - 40)),
+  };
+}
+
+function resolveSummaryBounds() {
+  const disp = resolveTargetDisplay(config?.roi?.displayId);
+  const { width, height } = getSummaryWindowSize(disp);
+  const centerX = disp.bounds.x + Math.round((disp.bounds.width - width) / 2);
+  const centerY = disp.bounds.y + Math.round((disp.bounds.height - height) / 2);
+
+  if (
+    config?.summaryPositionCustomized === true &&
+    config?.summaryPosition &&
+    Number.isFinite(config.summaryPosition.x) &&
+    Number.isFinite(config.summaryPosition.y)
+  ) {
+    const savedX = Math.round(config.summaryPosition.x);
+    const savedY = Math.round(config.summaryPosition.y);
+    const allDisplays = screen.getAllDisplays();
+    const visibleOnSomeDisplay = allDisplays.some(
+      (d) =>
+        savedX + width > d.bounds.x + 40 &&
+        savedX < d.bounds.x + d.bounds.width - 40 &&
+        savedY + 40 > d.bounds.y &&
+        savedY < d.bounds.y + d.bounds.height - 40
+    );
+    if (visibleOnSomeDisplay) {
+      return { x: savedX, y: savedY, width, height };
+    }
+  }
+
+  return { x: centerX, y: centerY, width, height };
+}
+
+function syncSummaryWindowBounds() {
+  if (!summaryWin || summaryWin.isDestroyed()) return;
+  const bounds = resolveSummaryBounds();
+  summaryProgrammaticMove = true;
+  try {
+    summaryWin.setBounds(bounds, false);
+  } finally {
+    setTimeout(() => {
+      summaryProgrammaticMove = false;
+    }, 80);
+  }
+  if (
+    !config.summaryPosition ||
+    config.summaryPosition.x !== bounds.x ||
+    config.summaryPosition.y !== bounds.y
+  ) {
+    config.summaryPosition = { x: bounds.x, y: bounds.y };
+  }
+}
+
+function syncSummaryWindowVisibility() {
+  if (!summaryWin || summaryWin.isDestroyed()) return;
+  const shouldShow = Boolean(
+    !roiWin &&
+      ((overlayEnabled && stashOpen && !summaryDismissedForSession) || summaryManualOverride)
+  );
+  if (shouldShow) {
+    if (!summaryWin.isVisible()) {
+      syncSummaryWindowBounds();
+      broadcastState({ includeOverlay: false, includeScanner: false });
+      summaryWin.showInactive();
+    }
+  } else if (summaryWin.isVisible()) {
+    summaryWin.hide();
+  }
+}
+
 function syncOverlayWindowVisibility() {
   if (!overlayWin || overlayWin.isDestroyed()) return;
   const shouldShow = Boolean(overlayEnabled && stashOpen && !roiWin);
@@ -237,6 +338,7 @@ function syncOverlayWindowVisibility() {
   } else if (overlayWin.isVisible()) {
     overlayWin.hide();
   }
+  syncSummaryWindowVisibility();
 }
 
 function remapItemWithPrices(item, prices, divRate) {
@@ -270,7 +372,7 @@ function recalculateTabsFromPrices() {
     rollUpTabTotals(tab, divRate);
   }
   liveOverlayItems = liveOverlayItems.map((i) => remapItemWithPrices(i, prices, divRate));
-  writeJsonSafe(paths.tabs, tabsCache);
+  persistTabsCache();
 }
 
 async function refreshPricesFromPoeNinja() {
@@ -522,7 +624,7 @@ async function ensureOcrWorker() {
       });
       await worker.setParameters({
         tessedit_char_whitelist: '0123456789',
-        tessedit_pageseg_mode: '7',
+        tessedit_pageseg_mode: '8',
       });
       ocrWorker = worker;
       scheduleOcrIdleCleanup();
@@ -541,11 +643,11 @@ function beginScanWatchdog() {
     if (isScanning) {
       isScanning = false;
       overlayCaptureMuted = false;
-      lastError = 'Scan-Zeitüberschreitung (45 s) — bitte erneut versuchen.';
+      lastError = 'Scan-Zeitüberschreitung (90 s) — bitte erneut versuchen.';
       lastScanStatus = lastError;
       broadcastState({ includeOverlay: true, includeScanner: false });
     }
-  }, 45000);
+  }, 90000);
 }
 
 function clearScanWatchdog() {
@@ -570,6 +672,7 @@ function triggerManualLiveScan({ forceShowOverlay = true } = {}) {
   scannerWin.webContents.send('exilelens:run-local-scan', {
     fromLiveStream: true,
     forceShowOverlay,
+    hideControlWin: true,
     roi: config.roi,
   });
   return true;
@@ -636,12 +739,12 @@ function createScannerWindow() {
 }
 
 function createSummaryWindow() {
-  const pos = config.summaryPosition || { x: 960, y: 120 };
+  const bounds = resolveSummaryBounds();
   summaryWin = new BrowserWindow({
-    x: pos.x,
-    y: pos.y,
-    width: 470,
-    height: 620,
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
     frame: false,
     transparent: true,
     resizable: false,
@@ -657,13 +760,16 @@ function createSummaryWindow() {
 
   summaryWin.setAlwaysOnTop(true, 'screen-saver');
   summaryWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  summaryWin.setBounds(bounds, false);
   summaryWin.loadFile(path.join(__dirname, 'summary.html'));
 
   summaryWin.on('moved', () => {
-    if (!summaryWin || summaryWin.isDestroyed()) return;
+    if (!summaryWin || summaryWin.isDestroyed() || summaryProgrammaticMove) return;
     const [sx, sy] = summaryWin.getPosition();
     config.summaryPosition = { x: sx, y: sy };
+    config.summaryPositionCustomized = true;
     writeJsonSafe(paths.config, config);
+    broadcastState({ includeOverlay: false, includeScanner: false });
   });
 
   summaryWin.webContents.on('did-finish-load', () =>
@@ -674,26 +780,33 @@ function createSummaryWindow() {
 function toggleSummaryWindow() {
   if (!summaryWin || summaryWin.isDestroyed()) createSummaryWindow();
   if (summaryWin.isVisible()) {
+    summaryManualOverride = false;
+    if (stashOpen) summaryDismissedForSession = true;
     summaryWin.hide();
   } else {
-    summaryWin.show();
-    summaryWin.focus();
+    summaryDismissedForSession = false;
+    summaryManualOverride = !stashOpen;
+    syncSummaryWindowBounds();
     broadcastState({ includeOverlay: false, includeScanner: false });
+    summaryWin.showInactive();
   }
 }
 
-function openRoiSelectorWindow() {
+function openRoiSelectorWindow(requestedDisplayId) {
   if (roiWin && !roiWin.isDestroyed()) {
     roiWin.focus();
     return;
   }
-  const disp = resolveTargetDisplay(config?.roi?.displayId);
+  const disp = resolveTargetDisplay(requestedDisplayId ?? config?.roi?.displayId);
   roiTargetDisplayId = disp.id;
   const { x, y, width, height } = disp.bounds;
 
-  // Hide overlay while drawing new ROI so user sees the clean PoE2 stash frame
+  // Hide overlay & summary while drawing new ROI so user sees the clean PoE2 stash frame
   if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible()) {
     overlayWin.hide();
+  }
+  if (summaryWin && !summaryWin.isDestroyed() && summaryWin.isVisible()) {
+    summaryWin.hide();
   }
 
   roiWin = new BrowserWindow({
@@ -725,6 +838,56 @@ function openRoiSelectorWindow() {
   });
 }
 
+function loadAppIcon({ forTray = false } = {}) {
+  const unpackedDir = APP_DIR.includes('app.asar')
+    ? APP_DIR.replace(/app\.asar(?:[\\/]|$)/, 'app.asar.unpacked' + path.sep)
+    : APP_DIR;
+
+  // On Windows, prefer the unpacked multi-resolution .ico (16/24/32/48/64/256 px) for pixel-sharp tray DPI
+  if (process.platform === 'win32') {
+    const icoPath = path.join(unpackedDir, 'assets', 'icon.ico');
+    try {
+      if (fs.existsSync(icoPath)) {
+        const icoImg = nativeImage.createFromPath(icoPath);
+        if (icoImg && !icoImg.isEmpty()) return icoImg;
+      }
+    } catch {
+      // fall through to in-memory PNG buffer
+    }
+  }
+
+  // In-memory PNG fallback works inside app.asar and unpacked folders on every OS/DPI
+  if (forTray) {
+    try {
+      const tray1x = path.join(APP_DIR, 'assets', 'tray-icon.png');
+      const tray2x = path.join(APP_DIR, 'assets', 'tray-icon@2x.png');
+      if (fs.existsSync(tray1x)) {
+        const img = nativeImage.createEmpty();
+        img.addRepresentation({ scaleFactor: 1.0, width: 32, height: 32, buffer: fs.readFileSync(tray1x) });
+        if (fs.existsSync(tray2x)) {
+          img.addRepresentation({ scaleFactor: 2.0, width: 64, height: 64, buffer: fs.readFileSync(tray2x) });
+        }
+        if (!img.isEmpty()) return img;
+      }
+    } catch {
+      // fall through to 256px icon.png
+    }
+  }
+
+  try {
+    const pngPath = path.join(APP_DIR, 'assets', 'icon.png');
+    if (fs.existsSync(pngPath)) {
+      const pngImg = nativeImage.createFromBuffer(fs.readFileSync(pngPath));
+      if (pngImg && !pngImg.isEmpty()) {
+        return forTray ? pngImg.resize({ width: 32, height: 32 }) : pngImg;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return nativeImage.createEmpty();
+}
+
 function createControlWindow() {
   if (controlWin && !controlWin.isDestroyed()) {
     controlWin.show();
@@ -737,6 +900,7 @@ function createControlWindow() {
     minWidth: 940,
     minHeight: 660,
     title: 'ExileLens — PoE2 Desktop Overlay',
+    icon: loadAppIcon({ forTray: false }),
     backgroundColor: '#090A0D',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -758,13 +922,8 @@ function createControlWindow() {
 }
 
 function createSystemTray() {
-  const svgIcon =
-    'data:image/svg+xml;base64,' +
-    Buffer.from(
-      '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#0D0F14"/><polygon points="16,4 28,16 16,28 4,16" fill="none" stroke="#C89B3C" stroke-width="2.2"/><circle cx="16" cy="16" r="3.5" fill="#E5C07B"/></svg>'
-    ).toString('base64');
-  tray = new Tray(nativeImage.createFromDataURL(svgIcon));
-  tray.setToolTip('ExileLens — PoE2 Desktop Overlay');
+  tray = new Tray(loadAppIcon({ forTray: true }));
+  tray.setToolTip(`ExileLens v${PKG_VERSION} — PoE2 Desktop Overlay`);
 
   const buildMenu = () =>
     Menu.buildFromTemplate([
@@ -795,10 +954,23 @@ function createSystemTray() {
     ]);
 
   tray.setContextMenu(buildMenu());
+  tray.on('click', () => createControlWindow());
   tray.on('double-click', () => createControlWindow());
 }
 
 app.whenReady().then(async () => {
+  // Allow desktop media capture inside our local Electron windows without permission prompts
+  try {
+    session.defaultSession.setPermissionCheckHandler((_wc, permission) => {
+      return permission === 'media' || permission === 'display-capture';
+    });
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+      callback(permission === 'media' || permission === 'display-capture');
+    });
+  } catch {
+    // ignore if unavailable
+  }
+
   paths = getDataPaths();
   const primary = screen.getPrimaryDisplay();
   const display = primary.bounds;
@@ -822,18 +994,39 @@ app.whenReady().then(async () => {
     displayHeight: display.height,
   };
 
+  const savedRoi = savedConfig?.roi && typeof savedConfig.roi === 'object' ? savedConfig.roi : null;
+  const mergedRoi = savedRoi
+    ? {
+        ...defaultRoi,
+        ...savedRoi,
+        nx: Number.isFinite(savedRoi.nx) ? savedRoi.nx : NaN,
+        ny: Number.isFinite(savedRoi.ny) ? savedRoi.ny : NaN,
+        nw: Number.isFinite(savedRoi.nw) ? savedRoi.nw : NaN,
+        nh: Number.isFinite(savedRoi.nh) ? savedRoi.nh : NaN,
+      }
+    : { ...defaultRoi };
+
+  const initSummarySz = getSummaryWindowSize(primary);
+  const centeredSummaryPos = {
+    x: display.x + Math.round((display.width - initSummarySz.width) / 2),
+    y: display.y + Math.round((display.height - initSummarySz.height) / 2),
+  };
+
   config = {
     roi: defaultRoi,
     hotkey: 'F9',
-    summaryPosition: { x: Math.max(40, display.width - 510), y: 90 },
+    summaryPosition: centeredSummaryPos,
+    summaryPositionCustomized: false,
     autoScanOnChange: true,
     leagueOverride: null,
     extraCategories: [],
     ...savedConfig,
-    roi: {
-      ...defaultRoi,
-      ...(savedConfig?.roi || {}),
-    },
+    roi: mergedRoi,
+    summaryPositionCustomized: Boolean(savedConfig?.summaryPositionCustomized),
+    summaryPosition:
+      savedConfig?.summaryPositionCustomized && savedConfig?.summaryPosition
+        ? savedConfig.summaryPosition
+        : centeredSummaryPos,
     updater: {
       repo: savedConfig?.updater?.repo || resolvedDefaultRepo,
       branch: savedConfig?.updater?.branch || defaultUpdater?.updater?.branch || 'main',
@@ -845,17 +1038,21 @@ app.whenReady().then(async () => {
     },
   };
 
-  // Backfill normalized fractions for older saved configs
   if (
     !Number.isFinite(config.roi.nx) ||
+    !Number.isFinite(config.roi.ny) ||
     !Number.isFinite(config.roi.nw) ||
-    config.roi.nw <= 0.02
+    !Number.isFinite(config.roi.nh) ||
+    config.roi.nw <= 0.02 ||
+    config.roi.nh <= 0.02
   ) {
     const disp = resolveTargetDisplay(config.roi.displayId);
-    config.roi.nx = config.roi.x / Math.max(1, disp.bounds.width);
-    config.roi.ny = config.roi.y / Math.max(1, disp.bounds.height);
-    config.roi.nw = config.roi.width / Math.max(1, disp.bounds.width);
-    config.roi.nh = config.roi.height / Math.max(1, disp.bounds.height);
+    const dw = Math.max(1, config.roi.displayWidth || disp.bounds.width);
+    const dh = Math.max(1, config.roi.displayHeight || disp.bounds.height);
+    config.roi.nx = Math.max(0, Math.min(0.98, (Number(config.roi.x) || 0) / dw));
+    config.roi.ny = Math.max(0, Math.min(0.98, (Number(config.roi.y) || 0) / dh));
+    config.roi.nw = Math.max(0.02, Math.min(1, (Number(config.roi.width) || 600) / dw));
+    config.roi.nh = Math.max(0.02, Math.min(1, (Number(config.roi.height) || 600) / dh));
     config.roi.displayId = disp.id;
     config.roi.displayWidth = disp.bounds.width;
     config.roi.displayHeight = disp.bounds.height;
@@ -872,12 +1069,17 @@ app.whenReady().then(async () => {
   });
   lastPriceHash = computePriceSnapshotHash(priceCache);
 
-  const savedTabs = readJsonSafe(paths.tabs, {});
+  const savedTabsRaw = readJsonSafe(paths.tabs, {});
+  const isCurrentSchema = savedTabsRaw?._meta?.schemaVersion === TABS_CACHE_SCHEMA_VERSION;
+  const savedTabs = isCurrentSchema ? savedTabsRaw : {};
   const empty = createEmptyTabs();
   const initialDivRate = Math.max(1, Number(priceCache?.divineToChaos) || 1);
   tabsCache = {};
   for (const t of SPECIAL_TABS) {
     tabsCache[t.id] = rollUpTabTotals({ ...empty[t.id], ...(savedTabs[t.id] || {}) }, initialDivRate);
+  }
+  if (!isCurrentSchema) {
+    persistTabsCache();
   }
 
   createOverlayWindow();
@@ -889,6 +1091,7 @@ app.whenReady().then(async () => {
 
   screen.on('display-metrics-changed', () => {
     syncOverlayWindowBounds();
+    syncSummaryWindowBounds();
     broadcastState({ includeOverlay: true, includeScanner: true });
   });
 
@@ -915,21 +1118,178 @@ app.on('will-quit', async () => {
 // IPC Handlers
 ipcMain.handle('exilelens:get-state', () => buildStatePayload());
 
+function matchScreenSourceForDisplay(sources, disp) {
+  if (!sources || sources.length === 0) return null;
+  if (disp) {
+    const byId = sources.find((s) => s.display_id && String(s.display_id) === String(disp.id));
+    if (byId) return byId;
+    const allDisplays = screen.getAllDisplays();
+    const dispIdx = allDisplays.findIndex((d) => String(d.id) === String(disp.id));
+    if (dispIdx >= 0 && dispIdx < sources.length) {
+      return sources[dispIdx];
+    }
+  }
+  return sources[0];
+}
+
+function rectsOverlap(a, b) {
+  if (!a || !b) return false;
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
 ipcMain.handle('exilelens:get-screen-source-id', async (_evt, displayId) => {
   try {
-    // Called ONCE when scanner initializes or display changes (NEVER polled on a timer!)
+    const disp = resolveTargetDisplay(displayId ?? config?.roi?.displayId);
     const sources = await desktopCapturer.getSources({
       types: ['screen'],
       thumbnailSize: { width: 1, height: 1 },
     });
-    if (!sources || sources.length === 0) return null;
-    if (displayId !== undefined && displayId !== null) {
-      const matched = sources.find((s) => String(s.display_id) === String(displayId));
-      if (matched) return matched.id;
-    }
-    return sources[0].id;
+    const matched = matchScreenSourceForDisplay(sources, disp);
+    return matched ? matched.id : null;
   } catch {
     return null;
+  }
+});
+
+ipcMain.handle('exilelens:capture-roi-native', async (_evt, norm, displayId, options) => {
+  const disp = resolveTargetDisplay(displayId ?? config?.roi?.displayId);
+  const nx = Math.max(0, Math.min(0.98, Number(norm?.nx ?? config?.roi?.nx ?? 0.02)));
+  const ny = Math.max(0, Math.min(0.98, Number(norm?.ny ?? config?.roi?.ny ?? 0.12)));
+  const nw = Math.max(0.02, Math.min(1, Number(norm?.nw ?? config?.roi?.nw ?? 0.34)));
+  const nh = Math.max(0.02, Math.min(1, Number(norm?.nh ?? config?.roi?.nh ?? 0.68)));
+
+  const roiScreenRect = {
+    x: disp.bounds.x + Math.round(nx * disp.bounds.width),
+    y: disp.bounds.y + Math.round(ny * disp.bounds.height),
+    width: Math.round(nw * disp.bounds.width),
+    height: Math.round(nh * disp.bounds.height),
+  };
+
+  let hidControl = false;
+  let hidSummary = false;
+
+  try {
+    if (options?.hideControlWin) {
+      if (
+        controlWin &&
+        !controlWin.isDestroyed() &&
+        controlWin.isVisible() &&
+        rectsOverlap(controlWin.getBounds(), roiScreenRect)
+      ) {
+        controlWin.hide();
+        hidControl = true;
+      }
+    }
+    // Always step Summary aside briefly if (and only if) the user dragged it over the Stash ROI
+    if (
+      summaryWin &&
+      !summaryWin.isDestroyed() &&
+      summaryWin.isVisible() &&
+      rectsOverlap(summaryWin.getBounds(), roiScreenRect)
+    ) {
+      summaryWin.hide();
+      hidSummary = true;
+    }
+    if (hidControl || hidSummary) {
+      await new Promise((r) => setTimeout(r, 120));
+    }
+
+    const sf = Math.max(1, Number(disp.scaleFactor) || 1);
+    let reqW = Math.max(320, Math.round(disp.bounds.width * sf));
+    let reqH = Math.max(240, Math.round(disp.bounds.height * sf));
+    if (reqW > 3840 || reqH > 2160) {
+      const capScale = Math.min(3840 / reqW, 2160 / reqH);
+      reqW = Math.max(320, Math.round(reqW * capScale));
+      reqH = Math.max(240, Math.round(reqH * capScale));
+    }
+
+    let sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: reqW, height: reqH },
+    });
+    if (!sources || sources.length === 0) {
+      return { ok: false, error: 'Kein Bildschirm für die Erfassung gefunden.' };
+    }
+    let matched = matchScreenSourceForDisplay(sources, disp);
+    let thumb = matched?.thumbnail;
+
+    if (!thumb || thumb.isEmpty()) {
+      sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: {
+          width: Math.max(320, disp.bounds.width),
+          height: Math.max(240, disp.bounds.height),
+        },
+      });
+      matched = matchScreenSourceForDisplay(sources, disp);
+      thumb = matched?.thumbnail;
+    }
+
+    if (!thumb || thumb.isEmpty()) {
+      return { ok: false, error: 'Bildschirm-Capture lieferte ein leeres Bild.' };
+    }
+
+    const sz = thumb.getSize();
+    const cx = Math.max(0, Math.min(sz.width - 16, Math.round(nx * sz.width)));
+    const cy = Math.max(0, Math.min(sz.height - 16, Math.round(ny * sz.height)));
+    const cw = Math.max(16, Math.min(sz.width - cx, Math.round(nw * sz.width)));
+    const ch = Math.max(16, Math.min(sz.height - cy, Math.round(nh * sz.height)));
+
+    const cropped = thumb.crop({ x: cx, y: cy, width: cw, height: ch });
+    return {
+      ok: true,
+      dataUrl: cropped.toDataURL(),
+      width: cw,
+      height: ch,
+      displayId: disp.id,
+      hidControl,
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Native Bildschirm-Erfassung fehlgeschlagen.' };
+  } finally {
+    if (hidControl && controlWin && !controlWin.isDestroyed()) {
+      controlWin.showInactive();
+    }
+    if (hidSummary && summaryWin && !summaryWin.isDestroyed()) {
+      summaryWin.showInactive();
+    }
+  }
+});
+
+ipcMain.handle('exilelens:capture-watch-thumb', async (_evt, norm, displayId) => {
+  try {
+    const disp = resolveTargetDisplay(displayId ?? config?.roi?.displayId);
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: 320, height: 180 },
+    });
+    if (!sources || sources.length === 0) return { ok: false };
+    const matched = matchScreenSourceForDisplay(sources, disp);
+    const thumb = matched?.thumbnail;
+    if (!thumb || thumb.isEmpty()) return { ok: false };
+
+    const sz = thumb.getSize();
+    const nx = Math.max(0, Math.min(0.98, Number(norm?.nx ?? config?.roi?.nx ?? 0.02)));
+    const ny = Math.max(0, Math.min(0.98, Number(norm?.ny ?? config?.roi?.ny ?? 0.12)));
+    const nw = Math.max(0.02, Math.min(1, Number(norm?.nw ?? config?.roi?.nw ?? 0.34)));
+    const nh = Math.max(0.02, Math.min(1, Number(norm?.nh ?? config?.roi?.nh ?? 0.68)));
+
+    const cx = Math.max(0, Math.min(sz.width - 4, Math.round(nx * sz.width)));
+    const cy = Math.max(0, Math.min(sz.height - 4, Math.round(ny * sz.height)));
+    const cw = Math.max(4, Math.min(sz.width - cx, Math.round(nw * sz.width)));
+    const ch = Math.max(4, Math.min(sz.height - cy, Math.round(nh * sz.height)));
+
+    const cropped = thumb.crop({ x: cx, y: cy, width: cw, height: ch });
+    const cSz = cropped.getSize();
+    return {
+      ok: true,
+      width: cSz.width,
+      height: cSz.height,
+      format: 'bgra',
+      bitmapBase64: cropped.toBitmap().toString('base64'),
+    };
+  } catch {
+    return { ok: false };
   }
 });
 
@@ -939,11 +1299,25 @@ ipcMain.handle('exilelens:report-stash-visibility', (_evt, isOpen) => {
     stashOpen = next;
     if (!next) {
       overlayCaptureMuted = false;
+      summaryDismissedForSession = false;
+      summaryManualOverride = false;
+      if (overlayWin && !overlayWin.isDestroyed()) {
+        overlayWin.webContents.send('exilelens:instant-hide');
+      }
+    } else {
+      summaryManualOverride = false;
     }
     syncOverlayWindowVisibility();
-    broadcastState({ includeOverlay: true, includeScanner: false });
+    broadcastState({ includeOverlay: next, includeScanner: false });
   }
   return stashOpen;
+});
+
+ipcMain.on('exilelens:instant-hide-overlay', () => {
+  overlayCaptureMuted = true;
+  if (overlayWin && !overlayWin.isDestroyed()) {
+    overlayWin.webContents.send('exilelens:instant-hide');
+  }
 });
 
 ipcMain.handle('exilelens:set-overlay-capture-mute', (_evt, muted) => {
@@ -951,15 +1325,46 @@ ipcMain.handle('exilelens:set-overlay-capture-mute', (_evt, muted) => {
   if (overlayCaptureMuted !== next) {
     overlayCaptureMuted = next;
     if (overlayWin && !overlayWin.isDestroyed()) {
-      overlayWin.webContents.send('exilelens:state', buildStatePayload());
+      if (next) {
+        overlayWin.webContents.send('exilelens:instant-hide');
+      } else {
+        overlayWin.webContents.send('exilelens:state', buildStatePayload());
+      }
     }
   }
   return overlayCaptureMuted;
 });
 
-ipcMain.handle('exilelens:open-roi-selector', () => {
-  openRoiSelectorWindow();
+ipcMain.handle('exilelens:open-roi-selector', (_evt, displayId) => {
+  openRoiSelectorWindow(displayId);
   return true;
+});
+
+ipcMain.handle('exilelens:set-display', (_evt, displayId) => {
+  const disp = resolveTargetDisplay(displayId);
+  const nx = Number.isFinite(config.roi.nx) ? config.roi.nx : 0.02;
+  const ny = Number.isFinite(config.roi.ny) ? config.roi.ny : 0.12;
+  const nw = Number.isFinite(config.roi.nw) ? config.roi.nw : 0.34;
+  const nh = Number.isFinite(config.roi.nh) ? config.roi.nh : 0.68;
+  config.roi = {
+    ...config.roi,
+    displayId: disp.id,
+    displayWidth: disp.bounds.width,
+    displayHeight: disp.bounds.height,
+    x: Math.round(nx * disp.bounds.width),
+    y: Math.round(ny * disp.bounds.height),
+    width: Math.round(nw * disp.bounds.width),
+    height: Math.round(nh * disp.bounds.height),
+  };
+  liveOverlayItems = [];
+  writeJsonSafe(paths.config, config);
+  syncOverlayWindowBounds();
+  syncSummaryWindowBounds();
+  if (scannerWin && !scannerWin.isDestroyed()) {
+    scannerWin.webContents.send('exilelens:reset-watcher');
+  }
+  broadcastState({ includeOverlay: true, includeScanner: true });
+  return config.roi;
 });
 
 ipcMain.handle('exilelens:save-roi', (_evt, rect) => {
@@ -1014,6 +1419,8 @@ ipcMain.handle('exilelens:toggle-summary', () => {
 });
 
 ipcMain.handle('exilelens:close-summary', () => {
+  summaryManualOverride = false;
+  if (stashOpen) summaryDismissedForSession = true;
   if (summaryWin && !summaryWin.isDestroyed()) summaryWin.hide();
   return true;
 });
@@ -1109,10 +1516,10 @@ ipcMain.handle('exilelens:fetch-icon-dataurl', async (_evt, rawUrl) => {
 
     for (let attempt = 0; attempt < 3; attempt++) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 9000);
+      const timer = setTimeout(() => controller.abort(), 6000);
       try {
         const res = await fetch(safeUrl, {
-          headers: { 'User-Agent': 'ExileLens-PoE2-Desktop/2.3 (+https://poe.ninja/poe2)' },
+          headers: { 'User-Agent': 'ExileLens-PoE2-Desktop/2.9 (+https://poe.ninja/poe2)' },
           signal: controller.signal,
         });
         if (res.ok) {
@@ -1147,7 +1554,17 @@ ipcMain.handle('exilelens:ocr-digits-batch', async (_evt, crops) => {
       if (!crop || typeof crop.dataUrl !== 'string') continue;
       try {
         const res = await worker.recognize(crop.dataUrl);
-        const digits = String(res?.data?.text || '').replace(/[^0-9]/g, '');
+        let digits = String(res?.data?.text || '').replace(/[^0-9]/g, '');
+        if (!digits) {
+          // Single-line fallback if PSM 8 returned empty
+          await worker.setParameters({ tessedit_pageseg_mode: '7' });
+          const res7 = await worker.recognize(crop.dataUrl);
+          digits = String(res7?.data?.text || '').replace(/[^0-9]/g, '');
+          await worker.setParameters({ tessedit_pageseg_mode: '8' });
+        }
+        if (crop.maxDigits && digits.length > crop.maxDigits) {
+          digits = digits.slice(0, crop.maxDigits);
+        }
         const parsed = Number.parseInt(digits, 10);
         if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 999999) {
           out.push({ index: crop.index, quantity: parsed });
@@ -1169,6 +1586,25 @@ ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
   overlayCaptureMuted = false;
   clearScanWatchdog();
 
+  if (result && typeof result === 'object') {
+    const previewUrl =
+      typeof result.capturePreviewDataUrl === 'string' &&
+      result.capturePreviewDataUrl.startsWith('data:image/')
+        ? result.capturePreviewDataUrl
+        : lastScanDiagnostics?.capturePreviewDataUrl || null;
+    lastScanDiagnostics = {
+      capturePreviewDataUrl: previewUrl,
+      captureWidth: Number(result.captureWidth) || 0,
+      captureHeight: Number(result.captureHeight) || 0,
+      detectedSlotsCount: Number(result.detectedSlotsCount) || 0,
+      matchedItemsCount: Array.isArray(result.items) ? result.items.length : 0,
+      detectionPass: String(result.detectionPass || 'none'),
+      templatesLoadedCount: Number(result.templatesLoadedCount) || 0,
+      watchMode: String(result.watchMode || lastScanDiagnostics?.watchMode || 'native'),
+      scannedAt: new Date().toLocaleTimeString('de-DE'),
+    };
+  }
+
   if (!result || !result.ok) {
     lastError = result?.error || 'Lokale Erkennung fehlgeschlagen.';
     lastScanStatus = lastError;
@@ -1178,13 +1614,43 @@ ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
 
   const items = Array.isArray(result.items) ? result.items : [];
   if (items.length === 0) {
-    // Clear live overlay so stale tags from the previous tab never float over an empty tab,
-    // while keeping ALL saved tab totals in tabsCache intact!
+    // Always clear live overlay so stale tags never float over an empty tab
     liveOverlayItems = [];
     lastError = null;
-    lastScanStatus =
-      result.message ||
-      'Aktueller Tab ist leer — Overlay bereinigt, gespeicherte Tab-Werte bleiben erhalten.';
+    const divRate = Math.max(1, Number(priceCache?.divineToChaos) || 1);
+    let clearedGridLabel = null;
+
+    // When an empty Quad (24x24) or Normal (12x12) Stash Tab is scanned, purge stale
+    // ghost items from tabsCache.stash so Summary & Quad Stash accurately reflect 0 items!
+    const stashTab = tabsCache?.stash;
+    if (stashTab && stashTab.subTabs && typeof stashTab.subTabs === 'object') {
+      const targetSubKey =
+        result.emptyGridKind === 'quad'
+          ? 'Quad 24×24'
+          : result.emptyGridKind === 'normal'
+            ? 'Normal 12×12'
+            : activeTabId === 'stash' && Number(result.detectedSlotsCount) === 0
+              ? stashTab.activeSubTab || 'Quad 24×24'
+              : null;
+
+      if (targetSubKey && stashTab.subTabs[targetSubKey]) {
+        delete stashTab.subTabs[targetSubKey];
+        const remainingKeys = Object.keys(stashTab.subTabs);
+        stashTab.activeSubTab = remainingKeys[0] || 'Standard';
+        if (remainingKeys.length === 0) {
+          stashTab.items = [];
+          stashTab.lastScannedAt = null;
+        }
+        rollUpTabTotals(stashTab, divRate);
+        persistTabsCache();
+        clearedGridLabel = targetSubKey;
+      }
+    }
+
+    lastScanStatus = clearedGridLabel
+      ? `Leerer ${clearedGridLabel}-Tab erkannt — gespeicherte Einträge & Summary bereinigt.`
+      : result.message ||
+        'Aktueller Tab ist leer — Overlay bereinigt, gespeicherte Tab-Werte bleiben erhalten.';
     broadcastState({ includeOverlay: true, includeScanner: false });
     return true;
   }
@@ -1197,6 +1663,16 @@ ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
 
   const tab = tabsCache[tabId];
   if (!tab.subTabs || typeof tab.subTabs !== 'object') tab.subTabs = {};
+
+  // Prevent double-counting (e.g., 24 -> 48 orbs) if this exact tab was previously saved
+  // under a different tabId or subTabKey
+  const prunedIds = pruneDuplicateTabSnapshots(tabsCache, tabId, subTabKey, items);
+  for (const pid of prunedIds) {
+    if (tabsCache[pid]) {
+      rollUpTabTotals(tabsCache[pid], divRate);
+    }
+  }
+
   tab.subTabs[subTabKey] = {
     subTabKey,
     items,
@@ -1213,7 +1689,7 @@ ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
     stashOpen = true;
     syncOverlayWindowVisibility();
   }
-  writeJsonSafe(paths.tabs, tabsCache);
+  persistTabsCache();
 
   const sec = ((result.durationMs || 0) / 1000).toFixed(1).replace('.', ',');
   const subDivTotal = (tab.subTabs[subTabKey].totalChaosValue || 0) / divRate;
@@ -1248,7 +1724,20 @@ ipcMain.handle('exilelens:clear-tab', (_evt, tabId, subTabKey) => {
     rollUpTabTotals(tabsCache[tabId], divRate);
   }
   if (activeTabId === tabId) liveOverlayItems = [];
-  writeJsonSafe(paths.tabs, tabsCache);
+  persistTabsCache();
+  broadcastState({ includeOverlay: true, includeScanner: false });
+  return true;
+});
+
+ipcMain.handle('exilelens:clear-all-tabs', () => {
+  tabsCache = createEmptyTabs();
+  liveOverlayItems = [];
+  lastError = null;
+  lastScanStatus = 'Alle gespeicherten Tabs & Summary zurückgesetzt.';
+  persistTabsCache();
+  if (scannerWin && !scannerWin.isDestroyed()) {
+    scannerWin.webContents.send('exilelens:reset-watcher');
+  }
   broadcastState({ includeOverlay: true, includeScanner: false });
   return true;
 });

@@ -376,8 +376,65 @@
         font-size: 12px;
         outline: none;
       }
-      input[type="text"]:focus {
+      input[type="text"]:focus,
+      select.display-select:focus {
         border-color: #c89b3c;
+      }
+      select.display-select {
+        background: #0a0c10;
+        border: 1px solid #2b3243;
+        border-radius: 4px;
+        color: #f1ece1;
+        padding: 6px 10px;
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-size: 11.5px;
+        outline: none;
+        max-width: 260px;
+      }
+      .diag-box {
+        display: flex;
+        gap: 11px;
+        align-items: center;
+        padding: 9px 10px;
+        background: #0a0c11;
+        border: 1px solid #222838;
+        border-radius: 5px;
+      }
+      .diag-thumb {
+        width: 72px;
+        height: 72px;
+        object-fit: contain;
+        background: #050608;
+        border: 1px solid #2a3040;
+        border-radius: 4px;
+        flex-shrink: 0;
+        display: none;
+      }
+      .diag-thumb.visible {
+        display: block;
+      }
+      .diag-meta {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .diag-line {
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 10.5px;
+        color: #c9c3b6;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .diag-hint {
+        font-size: 11px;
+        color: #9ba2b5;
+        line-height: 1.4;
+      }
+      .diag-hint.warn {
+        color: #e8b86d;
       }
       .repo-input { flex: 1; min-width: 170px; }
       .branch-input { width: 92px; }
@@ -440,8 +497,8 @@
       </section>
 
       <div class="status-line" id="statusBar">
-        <span id="statusText">Standby — Overlay erscheint automatisch bei geöffnetem Stash.</span>
-        <span class="mono" id="versionTag">v2.3.0 · 100% Lokal</span>
+        <span id="statusText">Standby — Overlay &amp; Top 15 Summary erscheinen automatisch bei geöffnetem Stash.</span>
+        <span class="mono" id="versionTag">v2.9.0 · 100% Lokal</span>
       </div>
 
       <section class="workspace">
@@ -456,7 +513,10 @@
         <aside class="inspector">
           <div class="inspector-head">
             <div class="inspector-title" id="inspectorTitle">Currency Tab</div>
-            <button class="danger" id="clearTabBtn" style="padding:4px 9px;font-size:11px;">Tab leeren</button>
+            <div class="actions">
+              <button class="danger" id="clearTabBtn" style="padding:4px 9px;font-size:11px;">Tab leeren</button>
+              <button class="danger" id="clearAllTabsBtn" style="padding:4px 9px;font-size:11px;">Alle leeren</button>
+            </div>
           </div>
           <div class="subtab-bar" id="subTabBar"></div>
           <div class="item-list" id="inspectorList"></div>
@@ -471,8 +531,8 @@
           </div>
           <div class="panel-row">
             <div>
-              <div style="font-size:12.5px;font-weight:600;color:#efe9dc;">Summary-Hotkey (≥ 1 Divine)</div>
-              <div class="mono" style="margin-top:2px;">Funktioniert global im Spiel (Fenstermodus Vollbild)</div>
+              <div style="font-size:12.5px;font-weight:600;color:#efe9dc;">Top 15 Summary-Hotkey</div>
+              <div class="mono" style="margin-top:2px;">Erscheint automatisch mittig bei Stash (ziehbar, gespeichert)</div>
             </div>
             <div class="actions">
               <span class="hotkey-box" id="hotkeyDisplay">F9</span>
@@ -480,10 +540,26 @@
             </div>
           </div>
           <div class="panel-row">
+            <label for="displaySelect" style="font-size:12px;font-weight:600;color:#efe9dc;">
+              Spiel-Monitor
+            </label>
+            <select id="displaySelect" class="display-select" aria-label="Spiel-Monitor auswählen">
+              <option value="">Primärmonitor</option>
+            </select>
+          </div>
+          <div class="panel-row">
             <label class="check-label">
               <input type="checkbox" id="autoScanCheck" checked />
               <span>Automatisch scannen &amp; speichern bei Tab- / Unter-Tab-Wechsel</span>
             </label>
+          </div>
+          <div class="diag-box" id="diagBox">
+            <img id="diagThumb" class="diag-thumb" alt="Letzter Scan-Ausschnitt" />
+            <div class="diag-meta">
+              <div class="diag-line" id="diagLine1">Noch kein Live-Scan durchgeführt.</div>
+              <div class="diag-line" id="diagLine2">Klicke „ROI wählen“ und danach „Scannen“, um den erfassten Bereich zu prüfen.</div>
+              <div class="diag-hint" id="diagHint">Tipp: PoE2 auf „Fenster (Vollbild)“ stellen — dieses Fenster wird beim Scannen automatisch kurz ausgeblendet.</div>
+            </div>
           </div>
         </div>
 
@@ -533,7 +609,17 @@
       let updaterInputsInitialized = false;
 
       if (api) {
-        document.getElementById('roiBtn').onclick = () => api.openRoiSelector();
+        document.getElementById('roiBtn').onclick = () => {
+          const sel = document.getElementById('displaySelect');
+          const id = sel && sel.value ? Number(sel.value) : undefined;
+          api.openRoiSelector(Number.isFinite(id) ? id : undefined);
+        };
+        document.getElementById('displaySelect').onchange = (e) => {
+          const id = Number(e.target.value);
+          if (Number.isFinite(id) && typeof api.setDisplay === 'function') {
+            api.setDisplay(id);
+          }
+        };
         document.getElementById('scanBtn').onclick = () => api.triggerScan();
         document.getElementById('fileScanBtn').onclick = () => api.scanScreenshotFile();
         document.getElementById('summaryBtn').onclick = () => api.toggleSummary();
@@ -543,6 +629,9 @@
           if (!lastState) return;
           const tab = lastState.tabsCache?.[lastState.activeTabId];
           api.clearTab(lastState.activeTabId, tab?.activeSubTab);
+        };
+        document.getElementById('clearAllTabsBtn').onclick = () => {
+          api.clearAllTabs();
         };
         document.getElementById('saveUpdaterBtn').onclick = () => {
           api.saveUpdaterConfig({
@@ -626,7 +715,7 @@
           `Liga: ${p.league || 'Lädt...'} · ${catCount} Kategorien aktiv · Preise in Divine · Stündlicher Sync` +
           (p.offlineFallback ? ' · Offline-Cache aktiv' : '');
         document.getElementById('versionTag').textContent =
-          `v${state.appVersion || '2.3.0'} · 100% Lokal`;
+          `v${state.appVersion || '2.9.0'} · 100% Lokal`;
 
         document.getElementById('kpiTotalDiv').textContent = fmtDiv(sum.grandTotalDivine || 0);
         document.getElementById('kpiTotalTabs').textContent =
@@ -656,6 +745,61 @@
         document.getElementById('summaryBtn').textContent =
           `Summary ≥ 1 div (${state.config?.hotkey || 'F9'})`;
         document.getElementById('autoScanCheck').checked = Boolean(state.config?.autoScanOnChange);
+
+        // Populate Spiel-Monitor selector
+        const displaySel = document.getElementById('displaySelect');
+        if (displaySel && Array.isArray(state.displays) && state.displays.length > 0) {
+          const activeDisplayId =
+            state.config?.roi?.displayId ??
+            (state.displays.find((d) => d.isPrimary) || state.displays[0]).id;
+          const sig = state.displays.map((d) => `${d.id}:${d.width}x${d.height}`).join('|');
+          if (displaySel.dataset.sig !== sig) {
+            displaySel.textContent = '';
+            for (const d of state.displays) {
+              const opt = document.createElement('option');
+              opt.value = String(d.id);
+              opt.textContent = d.label;
+              displaySel.appendChild(opt);
+            }
+            displaySel.dataset.sig = sig;
+          }
+          displaySel.value = String(activeDisplayId);
+        }
+
+        // Render Last Scan Diagnostics + Live Captured ROI Thumbnail
+        const diag = state.lastScanDiagnostics;
+        const diagThumb = document.getElementById('diagThumb');
+        const diagLine1 = document.getElementById('diagLine1');
+        const diagLine2 = document.getElementById('diagLine2');
+        const diagHint = document.getElementById('diagHint');
+        if (diag && diagLine1 && diagLine2 && diagHint) {
+          if (diag.capturePreviewDataUrl && diagThumb) {
+            diagThumb.src = diag.capturePreviewDataUrl;
+            diagThumb.classList.add('visible');
+          }
+          const passLabel =
+            diag.detectionPass === '1-linear-srgb-recovered'
+              ? 'Pass 1 (HDR/Linear→sRGB korrigiert)'
+              : diag.detectionPass === '2A-relaxed-tint'
+                ? 'Pass 2A (HDR/Nachtmodus)'
+                : diag.detectionPass === '2B-bright-fallback'
+                  ? 'Pass 2B (Farb-Fallback)'
+                  : 'Pass 1 (Indigo)';
+          diagLine1.textContent =
+            `Ausschnitt: ${diag.captureWidth || 0}×${diag.captureHeight || 0}px · Slots: ${diag.detectedSlotsCount ?? 0} · Items: ${diag.matchedItemsCount ?? 0}`;
+          diagLine2.textContent =
+            `Erkennung: ${passLabel} · Icons geladen: ${diag.templatesLoadedCount ?? 0}`;
+          if ((diag.matchedItemsCount || 0) === 0) {
+            diagHint.className = 'diag-hint warn';
+            diagHint.textContent =
+              (diag.detectedSlotsCount || 0) === 0
+                ? 'Keine PoE2-Item-Slots im Vorschaubild gesehen. Prüfe oben den Spiel-Monitor, ziehe den ROI direkt über das Stash-Grid und stelle PoE2 auf „Fenster (Vollbild)“.'
+                : `${diag.detectedSlotsCount} Slots erkannt, aber keine bekannten Items zugeordnet (${diag.templatesLoadedCount || 0} Icons). Prüfe ob der Ausschnitt genau den Stash zeigt.`;
+          } else {
+            diagHint.className = 'diag-hint';
+            diagHint.textContent = `Erfolgreich erkannt (${diag.tabId || 'stash'} / ${diag.subTabKey || 'Standard'}).`;
+          }
+        }
 
         // Auto-Updater UI
         const updCfg = state.config?.updater || {};
