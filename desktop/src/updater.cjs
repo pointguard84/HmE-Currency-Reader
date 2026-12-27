@@ -12,10 +12,11 @@ const ALLOWED_UPDATE_HOSTS = new Set([
   'api.github.com',
   'github.com',
   'codeload.github.com',
+  'raw.githubusercontent.com',
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
 ]);
-const UPDATER_UA = 'ExileLens-PoE2-Desktop/2.9';
+const UPDATER_UA = 'ExileLens-PoE2-Desktop/2.11';
 
 /**
  * Strictly validates a GitHub "owner/repo" slug and branch name to prevent
@@ -148,13 +149,171 @@ async function getLocalGitHeadSha(appDir) {
   }
 }
 
+async function fetchRemoteDesktopVersion(repo, branch, fetchImpl = fetch) {
+  const candidates = [
+    `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/desktop/package.json`,
+    `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/package.json`,
+  ];
+  for (const rawUrl of candidates) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const url = assertAllowedHttpsUrl(rawUrl);
+      const res = await fetchImpl(url, {
+        headers: buildGitHubHeaders('application/json'),
+        signal: controller.signal,
+      });
+      if (!res.ok) continue;
+      const pkg = await res.json();
+      if (pkg && typeof pkg.version === 'string' && pkg.version.trim()) {
+        return pkg.version.trim();
+      }
+    } catch {
+      // optional metadata — fall back to commit SHA comparison
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
 /**
- * Checks GitHub Releases for a newer Portable Windows .exe release (used when running as packaged .exe).
- * Gracefully handles private repositories (HTTP 404/403) so auto-updates activate automatically
- * as soon as the repository is switched to public.
+ * Checks a GitHub branch (e.g. `main`) for new commits and optional `desktop/package.json` version.
+ * Used for unpacked Git/ZIP installs AND as automatic Hot-Patch fallback for Portable .exe installs
+ * whenever the public repository has no GitHub Release .exe asset.
  */
-async function checkForPortableExeUpdate({ repo, currentVersion = '2.2.0', fetchImpl = fetch }) {
-  const valid = validateGitConfig(repo, 'main');
+async function checkForBranchCommitUpdate({
+  repo,
+  branch = 'main',
+  currentSha = null,
+  currentVersion = '2.11.0',
+  mode = 'zip',
+  fetchImpl = fetch,
+}) {
+  const valid = validateGitConfig(repo, branch);
+  if (!valid.ok) {
+    return { ok: false, hasUpdate: false, mode, error: valid.error };
+  }
+
+  const apiUrl = assertAllowedHttpsUrl(
+    `https://api.github.com/repos/${valid.repo}/commits/${encodeURIComponent(valid.branch)}`
+  );
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetchImpl(apiUrl, {
+      headers: buildGitHubHeaders('application/vnd.github+json'),
+      signal: controller.signal,
+    });
+    const rateRemaining = typeof res.headers?.get === 'function' ? res.headers.get('x-ratelimit-remaining') : null;
+    if (res.status === 403 && rateRemaining === '0') {
+      throw new Error('GitHub API-Limit erreicht (60 Anfragen/Std). Bitte in einigen Minuten erneut prüfen.');
+    }
+    if (res.status === 404 || res.status === 403) {
+      return {
+        ok: true,
+        hasUpdate: false,
+        privateRepo: true,
+        mode,
+        repo: valid.repo,
+        branch: valid.branch,
+        currentSha,
+        currentVersion,
+        commitMessage:
+          'Repository privat oder Branch nicht gefunden — Auto-Updater aktiviert sich automatisch, sobald es auf Public steht.',
+        checkedAt: new Date().toISOString(),
+      };
+    }
+    if (!res.ok) {
+      throw new Error(`GitHub API HTTP ${res.status} (${valid.repo}@${valid.branch})`);
+    }
+    const data = await res.json();
+    const remoteSha = String(data?.sha || '').trim();
+    if (!/^[a-f0-9]{40}$/i.test(remoteSha)) {
+      throw new Error('Unerwartete GitHub-Antwort (fehlende Commit-SHA).');
+    }
+
+    const commitMessage = String(data?.commit?.message || '').split('\n')[0].trim();
+    const commitDate = data?.commit?.committer?.date || data?.commit?.author?.date || null;
+    const author = data?.commit?.author?.name || '';
+
+    let remoteVersion = null;
+    if (mode === 'portable-hotpatch') {
+      remoteVersion = await fetchRemoteDesktopVersion(valid.repo, valid.branch, fetchImpl);
+    }
+
+    let hasUpdate = false;
+    let syncBaselineSha = null;
+    if (mode === 'portable-hotpatch' && remoteVersion) {
+      const verCmp = compareVersions(currentVersion, remoteVersion);
+      if (verCmp > 0) {
+        hasUpdate = true;
+      } else if (verCmp < 0) {
+        hasUpdate = false;
+      } else if (currentSha) {
+        hasUpdate = currentSha !== remoteSha;
+      } else {
+        // Fresh Portable .exe matching the exact version on GitHub main:
+        // record baseline SHA now so the very next push to main triggers an instant hot-patch!
+        hasUpdate = false;
+        syncBaselineSha = remoteSha;
+      }
+    } else {
+      hasUpdate = Boolean(currentSha ? currentSha !== remoteSha : true);
+    }
+
+    const shortSha = remoteSha.slice(0, 7);
+    const shortLabel = remoteVersion ? `v${remoteVersion} · ${shortSha}` : shortSha;
+
+    return {
+      ok: true,
+      hasUpdate,
+      privateRepo: false,
+      mode,
+      repo: valid.repo,
+      branch: valid.branch,
+      currentSha,
+      currentVersion,
+      remoteVersion: remoteVersion || currentVersion,
+      remoteSha,
+      shortRemoteSha: shortLabel,
+      syncBaselineSha,
+      commitMessage,
+      commitDate,
+      author,
+      checkedAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      hasUpdate: false,
+      mode,
+      repo: valid.repo,
+      branch: valid.branch,
+      currentSha,
+      currentVersion,
+      error: err.message,
+      checkedAt: new Date().toISOString(),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Checks GitHub Releases for a newer Portable Windows .exe release (Priority 1).
+ * If no GitHub Release exists yet (HTTP 404 on /releases/latest) or no newer .exe asset is present,
+ * automatically falls back to checking the public `main` branch for a Hot-Patch update (Priority 2)!
+ */
+async function checkForPortableExeUpdate({
+  repo,
+  branch = 'main',
+  currentSha = null,
+  currentVersion = '2.11.0',
+  fetchImpl = fetch,
+}) {
+  const valid = validateGitConfig(repo, branch);
   if (!valid.ok) {
     return { ok: false, hasUpdate: false, mode: 'portable-exe', error: valid.error };
   }
@@ -164,71 +323,113 @@ async function checkForPortableExeUpdate({ repo, currentVersion = '2.2.0', fetch
   );
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
+  const timer = setTimeout(() => controller.abort(), 10000);
   try {
     const res = await fetchImpl(apiUrl, {
       headers: buildGitHubHeaders('application/vnd.github+json'),
       signal: controller.signal,
     });
-    if (res.status === 404 || res.status === 403) {
+    if (res.ok) {
+      const release = await res.json();
+      const remoteTag = String(release?.tag_name || release?.name || '').trim();
+      const remoteVersion = remoteTag.replace(/^v/i, '') || currentVersion;
+      const assets = Array.isArray(release?.assets) ? release.assets : [];
+      const exeAsset = assets.find(
+        (a) =>
+          typeof a?.name === 'string' &&
+          a.name.toLowerCase().endsWith('.exe') &&
+          typeof a?.browser_download_url === 'string'
+      );
+
+      const isNewer = compareVersions(currentVersion, remoteVersion) > 0;
+      const downloadUrl = exeAsset ? assertAllowedHttpsUrl(exeAsset.browser_download_url) : null;
+      if (isNewer && downloadUrl) {
+        return {
+          ok: true,
+          hasUpdate: true,
+          privateRepo: false,
+          mode: 'portable-exe',
+          repo: valid.repo,
+          branch: valid.branch,
+          currentVersion,
+          remoteVersion,
+          remoteSha: remoteTag || remoteVersion,
+          shortRemoteSha: remoteTag || `v${remoteVersion}`,
+          commitMessage: String(release?.name || remoteTag || 'Neues Release').trim(),
+          assetName: exeAsset?.name || null,
+          assetDownloadUrl: downloadUrl,
+          checkedAt: new Date().toISOString(),
+        };
+      }
+    } else if (res.status !== 404 && res.status !== 403) {
+      throw new Error(`GitHub Releases API HTTP ${res.status} (${valid.repo})`);
+    }
+  } catch (err) {
+    if (err.name !== 'AbortError' && !String(err.message || '').includes('HTTP 404')) {
       return {
-        ok: true,
+        ok: false,
         hasUpdate: false,
-        privateRepo: true,
         mode: 'portable-exe',
         repo: valid.repo,
+        branch: valid.branch,
         currentVersion,
-        remoteVersion: currentVersion,
-        commitMessage:
-          'Repository privat oder noch kein Release — Auto-Updater aktiviert sich automatisch, sobald es auf Public steht.',
+        error: err.message,
         checkedAt: new Date().toISOString(),
       };
     }
-    if (!res.ok) {
-      throw new Error(`GitHub Releases API HTTP ${res.status} (${valid.repo})`);
-    }
-    const release = await res.json();
-    const remoteTag = String(release?.tag_name || release?.name || '').trim();
-    const remoteVersion = remoteTag.replace(/^v/i, '') || currentVersion;
-    const assets = Array.isArray(release?.assets) ? release.assets : [];
-    const exeAsset = assets.find(
-      (a) =>
-        typeof a?.name === 'string' &&
-        a.name.toLowerCase().endsWith('.exe') &&
-        typeof a?.browser_download_url === 'string'
-    );
-
-    const isNewer = compareVersions(currentVersion, remoteVersion) > 0;
-    const downloadUrl = exeAsset ? assertAllowedHttpsUrl(exeAsset.browser_download_url) : null;
-
-    return {
-      ok: true,
-      hasUpdate: Boolean(isNewer && downloadUrl),
-      privateRepo: false,
-      mode: 'portable-exe',
-      repo: valid.repo,
-      currentVersion,
-      remoteVersion,
-      remoteSha: remoteTag || remoteVersion,
-      shortRemoteSha: remoteTag || `v${remoteVersion}`,
-      commitMessage: String(release?.name || remoteTag || 'Neues Release').trim(),
-      assetName: exeAsset?.name || null,
-      assetDownloadUrl: downloadUrl,
-      checkedAt: new Date().toISOString(),
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      hasUpdate: false,
-      mode: 'portable-exe',
-      repo: valid.repo,
-      currentVersion,
-      error: err.message,
-      checkedAt: new Date().toISOString(),
-    };
   } finally {
     clearTimeout(timer);
   }
+
+  // Fallback to public branch commits (Hot-Patch) when no newer GitHub Release .exe exists!
+  return checkForBranchCommitUpdate({
+    repo: valid.repo,
+    branch: valid.branch,
+    currentSha,
+    currentVersion,
+    mode: 'portable-hotpatch',
+    fetchImpl,
+  });
+}
+
+/**
+ * Schedules a clean Windows relaunch of the outer Portable .exe after the current Electron PID exits,
+ * ensuring the NSIS wrapper cleans up its temporary extraction folder before restarting cleanly.
+ */
+function schedulePortableRelaunch({
+  targetExePath = process.env.PORTABLE_EXECUTABLE_FILE || '',
+  currentPid = process.pid,
+}) {
+  if (process.platform !== 'win32' || !targetExePath || !fs.existsSync(targetExePath)) {
+    return false;
+  }
+  const resolvedTarget = path.resolve(targetExePath);
+  const qTarget = resolvedTarget.replace(/"/g, '');
+  const safePid = Number.isInteger(currentPid) && currentPid > 0 ? currentPid : 0;
+  const scriptPath = path.join(os.tmpdir(), `exilelens-relaunch-${Date.now()}.cmd`);
+
+  const cmdLines = [
+    '@echo off',
+    'setlocal',
+    ':waitloop',
+    safePid > 0
+      ? `tasklist /FI "PID eq ${safePid}" 2>NUL | find /I "${safePid}" >NUL && (timeout /t 1 /nobreak >NUL & goto waitloop)`
+      : 'timeout /t 2 /nobreak >NUL',
+    'timeout /t 1 /nobreak >NUL',
+    `if exist "${qTarget}" start "" "${qTarget}"`,
+    'del "%~f0" >NUL 2>&1',
+    '',
+  ].join('\r\n');
+
+  fs.writeFileSync(scriptPath, cmdLines, 'utf8');
+  const child = spawn('cmd.exe', ['/d', '/c', scriptPath], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+    shell: false,
+  });
+  child.unref();
+  return true;
 }
 
 /**
@@ -274,7 +475,7 @@ async function applyPortableExeUpdate({
   const cmdLines = [
     '@echo off',
     'setlocal',
-    `:waitloop`,
+    ':waitloop',
     safePid > 0
       ? `tasklist /FI "PID eq ${safePid}" 2>NUL | find /I "${safePid}" >NUL && (timeout /t 1 /nobreak >NUL & goto waitloop)`
       : 'timeout /t 2 /nobreak >NUL',
@@ -304,98 +505,33 @@ async function applyPortableExeUpdate({
 
 /**
  * Checks GitHub for a newer commit on the configured repo/branch (unpacked Git/ZIP mode)
- * or latest GitHub Release .exe (packaged Portable .exe mode).
+ * or latest GitHub Release .exe with automatic `main`-branch Hot-Patch fallback (Portable .exe mode).
  */
 async function checkForGitUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.10.0',
+  currentVersion = '2.11.0',
   appDir = null,
   isPackaged = false,
   fetchImpl = fetch,
 }) {
   if (isPackaged) {
-    return checkForPortableExeUpdate({ repo, currentVersion, fetchImpl });
-  }
-
-  const valid = validateGitConfig(repo, branch);
-  if (!valid.ok) {
-    return { ok: false, hasUpdate: false, error: valid.error };
+    return checkForPortableExeUpdate({ repo, branch, currentSha, currentVersion, fetchImpl });
   }
 
   const localGitSha = appDir ? await getLocalGitHeadSha(appDir) : null;
   const effectiveLocalSha = localGitSha || currentSha || null;
   const mode = localGitSha ? 'git' : 'zip';
 
-  const apiUrl = assertAllowedHttpsUrl(
-    `https://api.github.com/repos/${valid.repo}/commits/${encodeURIComponent(valid.branch)}`
-  );
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10000);
-  try {
-    const res = await fetchImpl(apiUrl, {
-      headers: buildGitHubHeaders('application/vnd.github+json'),
-      signal: controller.signal,
-    });
-    if (res.status === 404 || res.status === 403) {
-      return {
-        ok: true,
-        hasUpdate: false,
-        privateRepo: true,
-        mode,
-        repo: valid.repo,
-        branch: valid.branch,
-        currentSha: effectiveLocalSha,
-        commitMessage:
-          'Repository aktuell noch privat — Auto-Updater aktiviert sich automatisch, sobald es auf Public steht.',
-        checkedAt: new Date().toISOString(),
-      };
-    }
-    if (!res.ok) {
-      throw new Error(`GitHub API HTTP ${res.status} (${valid.repo}@${valid.branch})`);
-    }
-    const data = await res.json();
-    const remoteSha = String(data?.sha || '').trim();
-    if (!/^[a-f0-9]{40}$/i.test(remoteSha)) {
-      throw new Error('Unerwartete GitHub-Antwort (fehlende Commit-SHA).');
-    }
-
-    const commitMessage = String(data?.commit?.message || '').split('\n')[0].trim();
-    const commitDate = data?.commit?.committer?.date || data?.commit?.author?.date || null;
-    const author = data?.commit?.author?.name || '';
-    const hasUpdate = Boolean(effectiveLocalSha ? effectiveLocalSha !== remoteSha : true);
-
-    return {
-      ok: true,
-      hasUpdate,
-      privateRepo: false,
-      mode,
-      repo: valid.repo,
-      branch: valid.branch,
-      currentSha: effectiveLocalSha,
-      remoteSha,
-      shortRemoteSha: remoteSha.slice(0, 7),
-      commitMessage,
-      commitDate,
-      author,
-      checkedAt: new Date().toISOString(),
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      hasUpdate: false,
-      mode,
-      repo: valid.repo,
-      branch: valid.branch,
-      currentSha: effectiveLocalSha,
-      error: err.message,
-      checkedAt: new Date().toISOString(),
-    };
-  } finally {
-    clearTimeout(timer);
-  }
+  return checkForBranchCommitUpdate({
+    repo,
+    branch,
+    currentSha: effectiveLocalSha,
+    currentVersion,
+    mode,
+    fetchImpl,
+  });
 }
 
 /**
@@ -467,6 +603,7 @@ const UPDATABLE_FILES = new Set([
   'assets/icon.png',
   'assets/tray-icon.png',
   'assets/tray-icon@2x.png',
+  'src/boot.cjs',
   'src/main.cjs',
   'src/preload.cjs',
   'src/poeNinja.cjs',
@@ -492,6 +629,114 @@ function resolveUpdatableRelativePath(zipEntryName) {
   return rel;
 }
 
+/**
+ * Downloads the latest GitHub branch ZIP archive (~300 KB) and extracts verified app files
+ * atomically into `%APPDATA%/exilelens-poe2-overlay/hotpatch/` so the Portable Windows .exe
+ * updates directly from `main` commits without requiring an 80 MB GitHub Release upload.
+ */
+async function applyHotPatchUpdate({
+  repo,
+  branch = 'main',
+  remoteSha = null,
+  hotpatchDir,
+  fetchImpl = fetch,
+}) {
+  const valid = validateGitConfig(repo, branch);
+  if (!valid.ok) throw new Error(valid.error);
+  if (!hotpatchDir) throw new Error('Hot-Patch-Zielverzeichnis fehlt.');
+
+  const resolvedTarget = path.resolve(hotpatchDir);
+  const stagingDir = `${resolvedTarget}.staging-${Date.now()}`;
+  const backupDir = `${resolvedTarget}.bak-${Date.now()}`;
+
+  const zipUrl = assertAllowedHttpsUrl(
+    `https://codeload.github.com/${valid.repo}/zip/refs/heads/${encodeURIComponent(valid.branch)}`
+  );
+  const res = await fetchImpl(zipUrl, {
+    headers: buildGitHubHeaders('application/zip'),
+    redirect: 'follow',
+  });
+  if (!res.ok) {
+    throw new Error(`GitHub ZIP-Download fehlgeschlagen (HTTP ${res.status})`);
+  }
+  assertAllowedHttpsUrl(res.url || zipUrl);
+
+  const zipBuf = Buffer.from(await res.arrayBuffer());
+  const entries = parseZipEntries(zipBuf);
+
+  fs.mkdirSync(stagingDir, { recursive: true });
+  let updatedFilesCount = 0;
+  try {
+    for (const entry of entries) {
+      const rel = resolveUpdatableRelativePath(entry.name);
+      if (!rel) continue;
+      const targetPath = path.resolve(stagingDir, rel);
+      if (!targetPath.startsWith(stagingDir + path.sep)) {
+        throw new Error(`Unsicherer Update-Pfad blockiert: ${rel}`);
+      }
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, entry.content);
+      updatedFilesCount++;
+    }
+
+    if (
+      updatedFilesCount < 5 ||
+      !fs.existsSync(path.join(stagingDir, 'src', 'main.cjs')) ||
+      !fs.existsSync(path.join(stagingDir, 'package.json'))
+    ) {
+      throw new Error('GitHub-Repository enthält keine vollständigen ExileLens-Desktop-Dateien.');
+    }
+
+    // Atomic directory swap with automatic rollback on failure
+    const hadPrevious = fs.existsSync(resolvedTarget);
+    if (hadPrevious) {
+      fs.renameSync(resolvedTarget, backupDir);
+    }
+    try {
+      fs.renameSync(stagingDir, resolvedTarget);
+    } catch (swapErr) {
+      if (hadPrevious && fs.existsSync(backupDir)) {
+        try {
+          fs.renameSync(backupDir, resolvedTarget);
+        } catch {
+          // ignore rollback error
+        }
+      }
+      throw swapErr;
+    }
+
+    if (fs.existsSync(backupDir)) {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    }
+  } catch (err) {
+    if (fs.existsSync(stagingDir)) {
+      try {
+        fs.rmSync(stagingDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup error
+      }
+    }
+    throw err;
+  }
+
+  let newVersion = null;
+  try {
+    newVersion = JSON.parse(fs.readFileSync(path.join(resolvedTarget, 'package.json'), 'utf8')).version || null;
+  } catch {
+    newVersion = null;
+  }
+
+  return {
+    ok: true,
+    mode: 'portable-hotpatch',
+    updatedFilesCount,
+    newSha: remoteSha,
+    newVersion,
+    hotpatchDir: resolvedTarget,
+    relaunchRequired: true,
+  };
+}
+
 async function applyGitUpdate({ repo, branch = 'main', remoteSha = null, appDir }) {
   const valid = validateGitConfig(repo, branch);
   if (!valid.ok) throw new Error(valid.error);
@@ -499,7 +744,7 @@ async function applyGitUpdate({ repo, branch = 'main', remoteSha = null, appDir 
 
   if (resolvedBase.includes('.asar')) {
     throw new Error(
-      'Diese Installation läuft als gepackte Portable .exe. Bitte veröffentliche ein GitHub Release mit .exe-Asset.'
+      'Diese Installation läuft als gepackte Portable .exe. Bitte Hot-Patch oder GitHub Release verwenden.'
     );
   }
 
@@ -582,8 +827,11 @@ module.exports = {
   isValidWindowsPeBuffer,
   parseZipEntries,
   resolveUpdatableRelativePath,
+  checkForBranchCommitUpdate,
   checkForPortableExeUpdate,
+  schedulePortableRelaunch,
   applyPortableExeUpdate,
+  applyHotPatchUpdate,
   checkForGitUpdate,
   applyGitUpdate,
 };

@@ -287,7 +287,7 @@ export default function App() {
   };
 
   const tabs = status?.tabs && status.tabs.length > 0 ? status.tabs : FALLBACK_TABS;
-  const appVersion = status?.appVersion || '2.10.0';
+  const appVersion = status?.appVersion || '2.11.0';
   const league = status?.league || (loading ? 'Lade Liga…' : 'Standard');
   const totalItems = status?.totalItems ?? 0;
   const exeReady = Boolean(status?.portableExeReady);
@@ -632,9 +632,10 @@ export default function App() {
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#5EC28E]" />
                 <span>
-                  <strong className="text-[#EAE4D8]">Portable .exe:</strong> prüft beim Start GitHub
-                  Releases, lädt neue <code className="font-mono text-[#CFD5E2]">.exe</code>-Assets
-                  mit PE-Header-Prüfung, tauscht die Datei sicher aus und startet neu.
+                  <strong className="text-[#EAE4D8]">Portable .exe (Direkt-Sync):</strong> zieht
+                  neue Commits direkt vom <code className="font-mono text-[#CFD5E2]">main</code>-Branch
+                  (oder neue Release-<code className="font-mono text-[#CFD5E2]">.exe</code>-Assets),
+                  aktualisiert sich lokal in 2 Sekunden und startet automatisch neu.
                 </span>
               </li>
               <li className="flex items-start gap-2">

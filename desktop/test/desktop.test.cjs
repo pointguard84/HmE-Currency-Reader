@@ -1261,3 +1261,158 @@ test('v2.10.0 architecture: strict combat-safe open confirmation, 2D UI geometry
   assert.equal(/meanDiff\s*<=\s*2\.2\s*&&\s*openCmp\.changedCells\s*<=\s*3/.test(scannerSrc), true, 'scanner.html must enforce strict static ROI threshold before opening');
   assert.equal(/watchMode\s*===\s*'track-processor'\s*\?\s*3\s*:\s*2/.test(scannerSrc), true, 'scanner.html must require 3 static ticks (track-processor) or 2 ticks (thumb-fallback)');
 });
+
+// =========================================================================
+// 12. v2.11.0 Upgrades: Portable .exe Direct GitHub `main` Hot-Patch Updater
+//     (Works on Public Repos WITHOUT GitHub Releases!)
+// =========================================================================
+test('updater v2.11.0: Portable .exe falls back from 404 /releases/latest to public main-branch hot-patch cleanly', async () => {
+  const remoteSha = '4f87ca40880b4bf60a808948c21ce9121694b020';
+  const mockPublicNoReleases = (remoteVersion) => async (url) => {
+    if (url.includes('/releases/latest')) {
+      return { status: 404, ok: false };
+    }
+    if (url.includes('/commits/main')) {
+      return {
+        status: 200,
+        ok: true,
+        headers: { get: () => '55' },
+        json: async () => ({
+          sha: remoteSha,
+          commit: {
+            message: `feat(desktop): release v${remoteVersion}`,
+            author: { name: 'pointguard84', date: '2026-12-27T00:29:15Z' },
+          },
+        }),
+      };
+    }
+    if (url.includes('raw.githubusercontent.com') && url.endsWith('/desktop/package.json')) {
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({ version: remoteVersion }),
+      };
+    }
+    return { status: 404, ok: false };
+  };
+
+  // Case 1: Local v2.10.0 vs remote v2.11.0 -> MUST report hasUpdate=true & privateRepo=false!
+  const newerVer = await updater.checkForGitUpdate({
+    repo: 'pointguard84/HmE-Currency-Reader',
+    branch: 'main',
+    currentVersion: '2.10.0',
+    currentSha: null,
+    isPackaged: true,
+    fetchImpl: mockPublicNoReleases('2.11.0'),
+  });
+  assert.equal(newerVer.ok, true);
+  assert.equal(newerVer.privateRepo, false);
+  assert.equal(newerVer.mode, 'portable-hotpatch');
+  assert.equal(newerVer.hasUpdate, true);
+  assert.equal(newerVer.remoteVersion, '2.11.0');
+  assert.equal(newerVer.remoteSha, remoteSha);
+
+  // Case 2: Fresh install on same version (2.11.0 === 2.11.0, currentSha=null) -> up-to-date + records syncBaselineSha!
+  const freshSame = await updater.checkForGitUpdate({
+    repo: 'pointguard84/HmE-Currency-Reader',
+    branch: 'main',
+    currentVersion: '2.11.0',
+    currentSha: null,
+    isPackaged: true,
+    fetchImpl: mockPublicNoReleases('2.11.0'),
+  });
+  assert.equal(freshSame.ok, true);
+  assert.equal(freshSame.privateRepo, false);
+  assert.equal(freshSame.hasUpdate, false);
+  assert.equal(freshSame.syncBaselineSha, remoteSha);
+
+  // Case 3: Same version but new commit pushed after baseline SHA -> MUST trigger update!
+  const newerCommit = await updater.checkForGitUpdate({
+    repo: 'pointguard84/HmE-Currency-Reader',
+    branch: 'main',
+    currentVersion: '2.11.0',
+    currentSha: '1111111111111111111111111111111111111111',
+    isPackaged: true,
+    fetchImpl: mockPublicNoReleases('2.11.0'),
+  });
+  assert.equal(newerCommit.ok, true);
+  assert.equal(newerCommit.hasUpdate, true);
+  assert.equal(newerCommit.mode, 'portable-hotpatch');
+
+  // Case 4: Local newer than remote (2.11.0 > 2.10.0) -> NEVER downgrade!
+  const localAhead = await updater.checkForGitUpdate({
+    repo: 'pointguard84/HmE-Currency-Reader',
+    branch: 'main',
+    currentVersion: '2.11.0',
+    currentSha: null,
+    isPackaged: true,
+    fetchImpl: mockPublicNoReleases('2.10.0'),
+  });
+  assert.equal(localAhead.ok, true);
+  assert.equal(localAhead.hasUpdate, false);
+});
+
+test('updater & boot v2.11.0: applyHotPatchUpdate extracts atomically and boot.cjs resolves newer hotpatch vs newer EXE', async () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  process.env.EXILELENS_BOOT_TEST = '1';
+  const boot = require('../src/boot.cjs');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'exilelens-hotpatch-test-'));
+  try {
+    const hotpatchDir = path.join(tmpRoot, 'hotpatch');
+    const bundledDir = path.join(tmpRoot, 'bundled');
+    fs.mkdirSync(path.join(bundledDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(bundledDir, 'package.json'), JSON.stringify({ version: '2.11.0' }));
+    fs.writeFileSync(path.join(bundledDir, 'src', 'main.cjs'), '// bundled');
+
+    const zipBuf = makeTestZip([
+      { name: 'repo-main/desktop/package.json', content: JSON.stringify({ version: '2.12.0' }), deflate: true },
+      { name: 'repo-main/desktop/src/boot.cjs', content: '// boot', deflate: true },
+      { name: 'repo-main/desktop/src/main.cjs', content: '// hotpatched v2.12.0', deflate: true },
+      { name: 'repo-main/desktop/src/updater.cjs', content: '// updater', deflate: true },
+      { name: 'repo-main/desktop/src/visionCore.cjs', content: '// vision', deflate: true },
+      { name: 'repo-main/desktop/evil.exe', content: 'blocked', deflate: false },
+    ]);
+
+    const res = await updater.applyHotPatchUpdate({
+      repo: 'pointguard84/HmE-Currency-Reader',
+      branch: 'main',
+      remoteSha: 'abcdef1234567890abcdef1234567890abcdef12',
+      hotpatchDir,
+      fetchImpl: async (url) => ({
+        ok: true,
+        status: 200,
+        url,
+        arrayBuffer: async () => zipBuf.buffer.slice(zipBuf.byteOffset, zipBuf.byteOffset + zipBuf.byteLength),
+      }),
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.mode, 'portable-hotpatch');
+    assert.equal(res.updatedFilesCount, 5);
+    assert.equal(res.newVersion, '2.12.0');
+    assert.equal(fs.existsSync(path.join(hotpatchDir, 'evil.exe')), false, 'Non-allowlisted files must be ignored');
+
+    // boot.cjs must select hotpatch when hotpatch (2.12.0) >= bundled (2.11.0)
+    const targetNewer = boot.resolveBootTarget({ bundledDir, hotpatchDir });
+    assert.equal(targetNewer.useHotpatch, true);
+    assert.equal(targetNewer.mainPath, path.join(hotpatchDir, 'src', 'main.cjs'));
+
+    // When user later downloads a newer Portable .exe (2.13.0 > 2.12.0), boot.cjs must discard stale hotpatch!
+    fs.writeFileSync(path.join(bundledDir, 'package.json'), JSON.stringify({ version: '2.13.0' }));
+    const targetExeWins = boot.resolveBootTarget({ bundledDir, hotpatchDir });
+    assert.equal(targetExeWins.useHotpatch, false);
+    assert.equal(targetExeWins.cleanupStaleHotpatch, true);
+    assert.equal(targetExeWins.mainPath, path.join(bundledDir, 'src', 'main.cjs'));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    delete process.env.EXILELENS_BOOT_TEST;
+  }
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  assert.equal(pkg.main, 'src/boot.cjs', 'desktop/package.json must boot via src/boot.cjs');
+  assert.equal(updater.resolveUpdatableRelativePath('repo-main/desktop/src/boot.cjs'), 'src/boot.cjs');
+});
+

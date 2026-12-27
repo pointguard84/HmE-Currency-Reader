@@ -1,8 +1,8 @@
 {
   "name": "exilelens-poe2-overlay",
-  "version": "2.10.0",
-  "description": "Path of Exile 2 Native Windows Desktop Overlay (kein Fehlauslösen im Map-Kampf, flackerfreies Hover-Tracking, eigenes Tray-Icon, HDR/Nachtmodus-resistente Vision-Engine, Top 15 Summary, Auto-Updater).",
-  "main": "src/main.cjs",
+  "version": "2.11.0",
+  "description": "Path of Exile 2 Native Windows Desktop Overlay (direktes GitHub-Auto-Update ohne Releases, kein Fehlauslösen im Map-Kampf, flackerfreies Hover-Tracking, eigenes Tray-Icon, Top 15 Summary).",
+  "main": "src/boot.cjs",
   "scripts": {
     "start": "electron .",
     "build:win": "electron-builder --win portable --x64",

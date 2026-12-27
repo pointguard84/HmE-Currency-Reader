@@ -498,7 +498,7 @@
 
       <div class="status-line" id="statusBar">
         <span id="statusText">Standby — Overlay &amp; Top 15 Summary erscheinen automatisch bei geöffnetem Stash.</span>
-        <span class="mono" id="versionTag">v2.10.0 · 100% Lokal</span>
+        <span class="mono" id="versionTag">v2.11.0 · 100% Lokal</span>
       </div>
 
       <section class="workspace">
@@ -715,7 +715,7 @@
           `Liga: ${p.league || 'Lädt...'} · ${catCount} Kategorien aktiv · Preise in Divine · Stündlicher Sync` +
           (p.offlineFallback ? ' · Offline-Cache aktiv' : '');
         document.getElementById('versionTag').textContent =
-          `v${state.appVersion || '2.10.0'} · 100% Lokal`;
+          `v${state.appVersion || '2.11.0'} · 100% Lokal`;
 
         document.getElementById('kpiTotalDiv').textContent = fmtDiv(sum.grandTotalDivine || 0);
         document.getElementById('kpiTotalTabs').textContent =
@@ -811,7 +811,11 @@
         }
         const uState = state.updateState || {};
         document.getElementById('updaterModeTag').textContent =
-          uState.mode === 'portable-exe' ? 'Portable .exe Auto-Sync' : 'GitHub Auto-Sync';
+          uState.mode === 'portable-exe'
+            ? 'Portable .exe Release'
+            : uState.mode === 'portable-hotpatch'
+              ? 'GitHub Live-Sync (main)'
+              : 'GitHub Auto-Sync';
         const uText = document.getElementById('updateStatusText');
         uText.textContent = uState.message || 'Auto-Updater bereit.';
         uText.className =

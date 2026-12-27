@@ -27,6 +27,8 @@ const {
   checkForGitUpdate,
   applyGitUpdate,
   applyPortableExeUpdate,
+  applyHotPatchUpdate,
+  schedulePortableRelaunch,
   validateGitConfig,
   detectGitHubRepoFromLocalGitConfig,
 } = require('./updater.cjs');
@@ -34,9 +36,9 @@ const {
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.10.0';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.11.0';
   } catch {
-    return '2.10.0';
+    return '2.11.0';
   }
 })();
 
@@ -423,7 +425,7 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
     ...updateState,
     status: 'checking',
     message: app.isPackaged
-      ? `Prüfe GitHub Releases (${repo}) auf neue Portable-Version...`
+      ? `Prüfe GitHub (${repo}@${branch} & Releases) auf neue Version...`
       : `Prüfe GitHub (${repo}@${branch}) auf neue Versionen...`,
   };
   broadcastState({ includeOverlay: false, includeScanner: false });
@@ -464,6 +466,10 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
   }
 
   if (!res.hasUpdate) {
+    if (res.syncBaselineSha && !config.updater.installedSha) {
+      config.updater.installedSha = res.syncBaselineSha;
+      writeJsonSafe(paths.config, config);
+    }
     updateState = {
       ...updateState,
       mode: res.mode || updateState.mode,
@@ -517,27 +523,60 @@ async function runGitUpdateInstall() {
 
   try {
     if (app.isPackaged) {
-      if (!updateState.assetDownloadUrl) {
-        throw new Error('Kein .exe-Release-Asset in GitHub Releases gefunden.');
+      if (updateState.mode === 'portable-exe' && updateState.assetDownloadUrl) {
+        await applyPortableExeUpdate({
+          downloadUrl: updateState.assetDownloadUrl,
+          targetExePath: process.env.PORTABLE_EXECUTABLE_FILE || '',
+          currentPid: process.pid,
+        });
+
+        updateState = {
+          ...updateState,
+          status: 'up-to-date',
+          hasUpdate: false,
+          message: 'Neue Portable .exe geladen — aktualisiere & starte ExileLens neu...',
+        };
+        broadcastState({ includeOverlay: false, includeScanner: false });
+
+        setTimeout(() => {
+          app.isQuitting = true;
+          app.exit(0);
+        }, 800);
+        return updateState;
       }
-      await applyPortableExeUpdate({
-        downloadUrl: updateState.assetDownloadUrl,
-        targetExePath: process.env.PORTABLE_EXECUTABLE_FILE || '',
-        currentPid: process.pid,
+
+      // Direct `main`-branch Hot-Patch inside %APPDATA%/.../hotpatch/ (works without GitHub Releases!)
+      const hotpatchDir = path.join(app.getPath('userData'), 'hotpatch');
+      const applied = await applyHotPatchUpdate({
+        repo,
+        branch,
+        remoteSha: updateState.remoteSha,
+        hotpatchDir,
       });
 
+      config.updater.installedSha = applied.newSha || updateState.remoteSha;
+      writeJsonSafe(paths.config, config);
+
+      const verTag = applied.newVersion ? `v${applied.newVersion}` : String(applied.newSha || '').slice(0, 7);
       updateState = {
         ...updateState,
         status: 'up-to-date',
         hasUpdate: false,
-        message: 'Neue Portable .exe geladen — aktualisiere & starte ExileLens neu...',
+        message: `Update (${verTag}) direkt von GitHub installiert — starte ExileLens neu...`,
       };
       broadcastState({ includeOverlay: false, includeScanner: false });
 
+      const relaunchedExternally = schedulePortableRelaunch({
+        targetExePath: process.env.PORTABLE_EXECUTABLE_FILE || '',
+        currentPid: process.pid,
+      });
       setTimeout(() => {
+        if (!relaunchedExternally) {
+          app.relaunch();
+        }
         app.isQuitting = true;
         app.exit(0);
-      }, 800);
+      }, 900);
       return updateState;
     }
 
