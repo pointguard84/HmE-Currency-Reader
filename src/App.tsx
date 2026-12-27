@@ -287,7 +287,7 @@ export default function App() {
   };
 
   const tabs = status?.tabs && status.tabs.length > 0 ? status.tabs : FALLBACK_TABS;
-  const appVersion = status?.appVersion || '2.12.0';
+  const appVersion = status?.appVersion || '2.12.1';
   const league = status?.league || (loading ? 'Lade Liga…' : 'Standard');
   const totalItems = status?.totalItems ?? 0;
   const exeReady = Boolean(status?.portableExeReady);

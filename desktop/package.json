@@ -1,6 +1,6 @@
 {
   "name": "exilelens-poe2-overlay",
-  "version": "2.12.0",
+  "version": "2.12.1",
   "description": "Path of Exile 2 Native Windows Desktop Overlay (native PoE2 Fontin Stack-Zahlenerkennung, direktes GitHub-Auto-Update ohne Releases, kein Fehlauslösen im Map-Kampf, flackerfreies Hover-Tracking, eigenes Tray-Icon, Top 15 Summary).",
   "main": "src/boot.cjs",
   "scripts": {

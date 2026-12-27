@@ -1604,4 +1604,50 @@ test('visionCore v2.12.0: regression checks across real Currency, Expedition & Q
   assert.equal(/recognized\.needsOcrFallback/.test(visionJs), true);
 });
 
+// =========================================================================
+// 14. v2.12.1 Upgrades: Terminal-Free Windows 11 Portable Relaunch
+//     (Fixes hanging black Windows Terminal window titled `find /I "<pid>"`)
+// =========================================================================
+test('updater v2.12.1: schedulePortableRelaunch spawns Portable .exe directly with zero cmd.exe/tasklist/find hang', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+
+  const tmpExe = path.join(os.tmpdir(), `exilelens-dummy-${Date.now()}.exe`);
+  fs.writeFileSync(tmpExe, Buffer.from([0x4d, 0x5a, 0x90, 0x00]));
+  try {
+    const calls = [];
+    let unrefCalled = false;
+    const ok = updater.schedulePortableRelaunch({
+      targetExePath: tmpExe,
+      platform: 'win32',
+      spawnImpl: (cmd, args, opts) => {
+        calls.push({ cmd, args, opts });
+        return { unref: () => { unrefCalled = true; } };
+      },
+    });
+    assert.equal(ok, true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].cmd, path.resolve(tmpExe), 'Must spawn Portable GUI .exe directly, never cmd.exe');
+    assert.deepEqual(calls[0].args, []);
+    assert.equal(calls[0].opts.detached, true);
+    assert.equal(calls[0].opts.stdio, 'ignore');
+    assert.equal(calls[0].opts.shell, false);
+    assert.equal(unrefCalled, true);
+
+    const vbs = updater.buildSilentSwapVbs('C:\\Apps\\ExileLens.exe.update.tmp', 'C:\\Apps\\ExileLens.exe');
+    assert.equal(/For i = 1 To 40/.test(vbs), true, 'Swap loop must be strictly bounded');
+    assert.equal(/fso\.DeleteFile WScript\.ScriptFullName/.test(vbs), true, 'Swap script must self-delete');
+    assert.equal(/tasklist|find \/I|cmd\.exe|timeout \/t/i.test(vbs), false, 'VBS must never invoke console commands');
+
+    const updaterSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'updater.cjs'), 'utf8');
+    assert.equal(/spawn\(\s*['"]cmd\.exe['"]/.test(updaterSrc), false, 'updater.cjs must never spawn cmd.exe');
+    assert.equal(/tasklist\s+\/FI/i.test(updaterSrc), false, 'updater.cjs must never run tasklist /FI');
+    assert.equal(/find\s+\/I/i.test(updaterSrc), false, 'updater.cjs must never pipe into find /I');
+  } finally {
+    fs.rmSync(tmpExe, { force: true });
+  }
+});
+
+
 

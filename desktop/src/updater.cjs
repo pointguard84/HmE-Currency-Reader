@@ -186,7 +186,7 @@ async function checkForBranchCommitUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.12.0',
+  currentVersion = '2.12.1',
   mode = 'zip',
   fetchImpl = fetch,
 }) {
@@ -310,7 +310,7 @@ async function checkForPortableExeUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.12.0',
+  currentVersion = '2.12.1',
   fetchImpl = fetch,
 }) {
   const valid = validateGitConfig(repo, branch);
@@ -393,53 +393,79 @@ async function checkForPortableExeUpdate({
 }
 
 /**
- * Schedules a clean Windows relaunch of the outer Portable .exe after the current Electron PID exits,
- * ensuring the NSIS wrapper cleans up its temporary extraction folder before restarting cleanly.
+ * Builds a 100% silent, self-deleting VBScript for `wscript.exe //B //NoLogo` (Windows GUI
+ * subsystem — NEVER opens a console or Windows Terminal window on Windows 11).
+ * Uses a strictly bounded retry loop (max 40 x 300ms = 12s) with zero `cmd.exe`, `tasklist`,
+ * `find`, or `timeout` calls so it can never hang or flash a terminal.
+ */
+function buildSilentSwapVbs(stagingPath, targetExePath) {
+  const esc = (p) => String(p || '').replace(/"/g, '""');
+  const qStage = esc(stagingPath);
+  const qTarget = esc(targetExePath);
+  return [
+    'On Error Resume Next',
+    'Dim fso, sh, stagePath, targetPath, i',
+    'Set fso = CreateObject("Scripting.FileSystemObject")',
+    'Set sh = CreateObject("WScript.Shell")',
+    `stagePath = "${qStage}"`,
+    `targetPath = "${qTarget}"`,
+    'WScript.Sleep 600',
+    'For i = 1 To 40',
+    '  Err.Clear',
+    '  If fso.FileExists(stagePath) Then',
+    '    If fso.FileExists(targetPath) Then fso.DeleteFile targetPath, True',
+    '    If Err.Number = 0 Then',
+    '      fso.MoveFile stagePath, targetPath',
+    '      If Err.Number = 0 And fso.FileExists(targetPath) Then Exit For',
+    '    End If',
+    '  Else',
+    '    Exit For',
+    '  End If',
+    '  WScript.Sleep 300',
+    'Next',
+    'If fso.FileExists(targetPath) Then',
+    '  sh.Run Chr(34) & targetPath & Chr(34), 1, False',
+    'End If',
+    'fso.DeleteFile WScript.ScriptFullName, True',
+    '',
+  ].join('\r\n');
+}
+
+/**
+ * Relaunches the outer Windows Portable `.exe` directly (GUI-subsystem binary) after a
+ * Hot-Patch update — zero `cmd.exe`, zero `tasklist`/`find`, zero black Windows Terminal window.
+ * NSIS extracts the new instance into its own fresh temp folder while the old instance exits
+ * cleanly immediately afterward.
  */
 function schedulePortableRelaunch({
   targetExePath = process.env.PORTABLE_EXECUTABLE_FILE || '',
-  currentPid = process.pid,
+  spawnImpl = spawn,
+  platform = process.platform,
 }) {
-  if (process.platform !== 'win32' || !targetExePath || !fs.existsSync(targetExePath)) {
+  if (platform !== 'win32' || !targetExePath || !fs.existsSync(targetExePath)) {
     return false;
   }
   const resolvedTarget = path.resolve(targetExePath);
-  const qTarget = resolvedTarget.replace(/"/g, '');
-  const safePid = Number.isInteger(currentPid) && currentPid > 0 ? currentPid : 0;
-  const scriptPath = path.join(os.tmpdir(), `exilelens-relaunch-${Date.now()}.cmd`);
-
-  const cmdLines = [
-    '@echo off',
-    'setlocal',
-    ':waitloop',
-    safePid > 0
-      ? `tasklist /FI "PID eq ${safePid}" 2>NUL | find /I "${safePid}" >NUL && (timeout /t 1 /nobreak >NUL & goto waitloop)`
-      : 'timeout /t 2 /nobreak >NUL',
-    'timeout /t 1 /nobreak >NUL',
-    `if exist "${qTarget}" start "" "${qTarget}"`,
-    'del "%~f0" >NUL 2>&1',
-    '',
-  ].join('\r\n');
-
-  fs.writeFileSync(scriptPath, cmdLines, 'utf8');
-  const child = spawn('cmd.exe', ['/d', '/c', scriptPath], {
+  const child = spawnImpl(resolvedTarget, [], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
     shell: false,
   });
-  child.unref();
+  if (child && typeof child.unref === 'function') {
+    child.unref();
+  }
   return true;
 }
 
 /**
  * Downloads the newer Portable Windows .exe from GitHub Releases, validates PE ("MZ") header,
- * and schedules an atomic self-cleaning Windows swap & relaunch script.
+ * and schedules an atomic, terminal-free, strictly bounded Windows swap & relaunch helper.
  */
 async function applyPortableExeUpdate({
   downloadUrl,
   targetExePath = process.env.PORTABLE_EXECUTABLE_FILE || '',
-  currentPid = process.pid,
+  spawnImpl = spawn,
 }) {
   if (process.platform !== 'win32') {
     throw new Error('Portable .exe Auto-Update wird nur unter Windows unterstützt.');
@@ -467,33 +493,54 @@ async function applyPortableExeUpdate({
   const stagingPath = `${resolvedTarget}.update.tmp`;
   fs.writeFileSync(stagingPath, exeBuf);
 
-  const scriptPath = path.join(os.tmpdir(), `exilelens-update-${Date.now()}.cmd`);
-  const qTarget = resolvedTarget.replace(/"/g, '');
-  const qStage = stagingPath.replace(/"/g, '');
-  const safePid = Number.isInteger(currentPid) && currentPid > 0 ? currentPid : 0;
+  const wscriptPath = path.join(
+    process.env.SystemRoot || 'C:\\Windows',
+    'System32',
+    'wscript.exe'
+  );
 
-  const cmdLines = [
-    '@echo off',
-    'setlocal',
-    ':waitloop',
-    safePid > 0
-      ? `tasklist /FI "PID eq ${safePid}" 2>NUL | find /I "${safePid}" >NUL && (timeout /t 1 /nobreak >NUL & goto waitloop)`
-      : 'timeout /t 2 /nobreak >NUL',
-    `move /Y "${qStage}" "${qTarget}" >NUL`,
-    `if exist "${qTarget}" start "" "${qTarget}"`,
-    'del "%~f0" >NUL 2>&1',
-    '',
-  ].join('\r\n');
-
-  fs.writeFileSync(scriptPath, cmdLines, 'utf8');
-
-  const child = spawn('cmd.exe', ['/d', '/c', scriptPath], {
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
-    shell: false,
-  });
-  child.unref();
+  let child;
+  if (fs.existsSync(wscriptPath)) {
+    // Primary path: GUI-subsystem wscript.exe — 100% invisible on Windows 10 & Windows 11 Terminal
+    const vbsPath = path.join(os.tmpdir(), `exilelens-update-${Date.now()}.vbs`);
+    fs.writeFileSync(vbsPath, buildSilentSwapVbs(stagingPath, resolvedTarget), 'utf8');
+    child = spawnImpl(wscriptPath, ['//B', '//NoLogo', vbsPath], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      shell: false,
+    });
+  } else {
+    // Fallback for stripped Windows 11 24H2 without VBScript: strictly bounded PowerShell swapper
+    const psPath = path.join(os.tmpdir(), `exilelens-update-${Date.now()}.ps1`);
+    const psEsc = (p) => String(p || '').replace(/'/g, "''");
+    const psScript = [
+      `$stage = '${psEsc(stagingPath)}'`,
+      `$target = '${psEsc(resolvedTarget)}'`,
+      'Start-Sleep -Milliseconds 600',
+      'for ($i = 0; $i -lt 40; $i++) {',
+      '  if (-not (Test-Path -LiteralPath $stage)) { break }',
+      '  try { Move-Item -LiteralPath $stage -Destination $target -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 300 }',
+      '}',
+      'if (Test-Path -LiteralPath $target) { Start-Process -FilePath $target }',
+      'Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue',
+      '',
+    ].join('\r\n');
+    fs.writeFileSync(psPath, psScript, 'utf8');
+    child = spawnImpl(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psPath],
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        shell: false,
+      }
+    );
+  }
+  if (child && typeof child.unref === 'function') {
+    child.unref();
+  }
 
   return {
     ok: true,
@@ -511,7 +558,7 @@ async function checkForGitUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.12.0',
+  currentVersion = '2.12.1',
   appDir = null,
   isPackaged = false,
   fetchImpl = fetch,
@@ -829,6 +876,7 @@ module.exports = {
   resolveUpdatableRelativePath,
   checkForBranchCommitUpdate,
   checkForPortableExeUpdate,
+  buildSilentSwapVbs,
   schedulePortableRelaunch,
   applyPortableExeUpdate,
   applyHotPatchUpdate,

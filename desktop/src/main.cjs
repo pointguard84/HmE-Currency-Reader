@@ -36,9 +36,9 @@ const {
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.12.0';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.12.1';
   } catch {
-    return '2.12.0';
+    return '2.12.1';
   }
 })();
 
@@ -539,9 +539,11 @@ async function runGitUpdateInstall() {
         broadcastState({ includeOverlay: false, includeScanner: false });
 
         setTimeout(() => {
+          try { globalShortcut.unregisterAll(); } catch {}
+          try { if (tray) { tray.destroy(); tray = null; } } catch {}
           app.isQuitting = true;
           app.exit(0);
-        }, 800);
+        }, 250);
         return updateState;
       }
 
@@ -566,9 +568,12 @@ async function runGitUpdateInstall() {
       };
       broadcastState({ includeOverlay: false, includeScanner: false });
 
+      // Cleanly unregister hotkey & destroy tray FIRST so the newly spawned Portable .exe binds cleanly
+      try { globalShortcut.unregisterAll(); } catch {}
+      try { if (tray) { tray.destroy(); tray = null; } } catch {}
+
       const relaunchedExternally = schedulePortableRelaunch({
         targetExePath: process.env.PORTABLE_EXECUTABLE_FILE || '',
-        currentPid: process.pid,
       });
       setTimeout(() => {
         if (!relaunchedExternally) {
@@ -576,7 +581,7 @@ async function runGitUpdateInstall() {
         }
         app.isQuitting = true;
         app.exit(0);
-      }, 900);
+      }, 150);
       return updateState;
     }
 
@@ -599,10 +604,12 @@ async function runGitUpdateInstall() {
     broadcastState({ includeOverlay: false, includeScanner: false });
 
     setTimeout(() => {
+      try { globalShortcut.unregisterAll(); } catch {}
+      try { if (tray) { tray.destroy(); tray = null; } } catch {}
       app.relaunch();
       app.isQuitting = true;
       app.exit(0);
-    }, 900);
+    }, 250);
     return updateState;
   } catch (err) {
     updateState = {

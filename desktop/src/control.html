@@ -498,7 +498,7 @@
 
       <div class="status-line" id="statusBar">
         <span id="statusText">Standby — Overlay &amp; Top 15 Summary erscheinen automatisch bei geöffnetem Stash.</span>
-        <span class="mono" id="versionTag">v2.12.0 · 100% Lokal</span>
+        <span class="mono" id="versionTag">v2.12.1 · 100% Lokal</span>
       </div>
 
       <section class="workspace">
@@ -715,7 +715,7 @@
           `Liga: ${p.league || 'Lädt...'} · ${catCount} Kategorien aktiv · Preise in Divine · Stündlicher Sync` +
           (p.offlineFallback ? ' · Offline-Cache aktiv' : '');
         document.getElementById('versionTag').textContent =
-          `v${state.appVersion || '2.12.0'} · 100% Lokal`;
+          `v${state.appVersion || '2.12.1'} · 100% Lokal`;
 
         document.getElementById('kpiTotalDiv').textContent = fmtDiv(sum.grandTotalDivine || 0);
         document.getElementById('kpiTotalTabs').textContent =
