@@ -1416,3 +1416,192 @@ test('updater & boot v2.11.0: applyHotPatchUpdate extracts atomically and boot.c
   assert.equal(updater.resolveUpdatableRelativePath('repo-main/desktop/src/boot.cjs'), 'src/boot.cjs');
 });
 
+// =========================================================================
+// 13. v2.12.0 Upgrades: Native PoE2 Fontin Stack-Count Recognizer
+//     (Fixes 2->22 Annulment, 7->77 Perfect Jeweller's, 29->20, 118->18, 40->400)
+// =========================================================================
+function decodeTestPng(filePath) {
+  const fs = require('fs');
+  const zlib = require('zlib');
+  const buf = fs.readFileSync(filePath);
+  let off = 8;
+  let width = 0;
+  let height = 0;
+  let colorType = 6;
+  const idat = [];
+  while (off < buf.length) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.toString('ascii', off + 4, off + 8);
+    const data = buf.subarray(off + 8, off + 8 + len);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      colorType = data[9];
+    } else if (type === 'IDAT') {
+      idat.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    off += 12 + len;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 1;
+  const stride = width * bpp;
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  const prev = new Uint8Array(stride);
+  const cur = new Uint8Array(stride);
+  const paeth = (a, b, c) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+  let pos = 0;
+  for (let y = 0; y < height; y++) {
+    const f = raw[pos++];
+    for (let i = 0; i < stride; i++) {
+      const x = raw[pos++];
+      const a = i >= bpp ? cur[i - bpp] : 0;
+      const b = prev[i];
+      const c = i >= bpp ? prev[i - bpp] : 0;
+      cur[i] =
+        (f === 0
+          ? x
+          : f === 1
+            ? x + a
+            : f === 2
+              ? x + b
+              : f === 3
+                ? x + ((a + b) >> 1)
+                : x + paeth(a, b, c)) & 0xff;
+    }
+    prev.set(cur);
+    for (let x = 0; x < width; x++) {
+      const dst = (y * width + x) * 4;
+      if (bpp === 4) {
+        rgba[dst] = cur[x * 4];
+        rgba[dst + 1] = cur[x * 4 + 1];
+        rgba[dst + 2] = cur[x * 4 + 2];
+        rgba[dst + 3] = cur[x * 4 + 3];
+      } else if (bpp === 3) {
+        rgba[dst] = cur[x * 3];
+        rgba[dst + 1] = cur[x * 3 + 1];
+        rgba[dst + 2] = cur[x * 3 + 2];
+        rgba[dst + 3] = 255;
+      } else {
+        rgba[dst] = rgba[dst + 1] = rgba[dst + 2] = cur[x];
+        rgba[dst + 3] = 255;
+      }
+    }
+  }
+  return { width, height, rgba };
+}
+
+test('visionCore v2.12.0: recognizeStackCountFromRgba reads 39/39 slots exact on real PoE2 Currency screenshot (SDR, unbadged 72x72 & HDR)', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const imgPath = path.resolve(__dirname, '..', '..', 'public', 'assets', 'aistudio', 'image_9cf29905.png');
+  assert.equal(fs.existsSync(imgPath), true, 'Expected real PoE2 screenshot image_9cf29905.png');
+
+  const img = decodeTestPng(imgPath);
+  const det = visionCore.detectOccupiedSlotsFromRgba(img.rgba, img.width, img.height);
+  assert.equal(det.slots.length, 39);
+
+  const expected = [
+    100, 120, 29, 279, 78, 2, 55, 29, 7,
+    105, 141, 4, 11, 40, 45,
+    214, 64, 1, 24, 95, 63,
+    118, 20, 58, 69,
+    154, 5, 254,
+    2, 4,
+    1, 1, 2,
+    8, 3, 13, 1, 4, 4,
+  ];
+  const actual = det.slots.map((box) => {
+    const r = visionCore.recognizeStackCountFromRgba(img.rgba, img.width, img.height, box);
+    assert.equal(r.needsOcrFallback, false, `Slot at (${box.x},${box.y}) should not need OCR fallback`);
+    return r.quantity;
+  });
+  assert.deepEqual(actual, expected);
+
+  // Unbadged live 72x72 slots (Orb of Annulment #5 = 2, Perfect Jeweller's Orb #8 = 7)
+  const annul72 = visionCore.recognizeStackCountFromRgba(img.rgba, img.width, img.height, {
+    ...det.slots[5],
+    w: 72,
+    h: 72,
+  });
+  assert.equal(annul72.quantity, 2, 'Unbadged 72x72 Orb of Annulment must read 2 (never 22)');
+  assert.equal(annul72.needsOcrFallback, false);
+
+  const perfJew72 = visionCore.recognizeStackCountFromRgba(img.rgba, img.width, img.height, {
+    ...det.slots[8],
+    w: 72,
+    h: 72,
+  });
+  assert.equal(perfJew72.quantity, 7, 'Unbadged 72x72 Perfect Jeweller\'s Orb must read 7 (never 77)');
+  assert.equal(perfJew72.needsOcrFallback, false);
+
+  // HDR gamma=2.2 darkened -> Linear-to-sRGB recovered must still read 39/39 exact!
+  const hdr = new Uint8ClampedArray(img.rgba.length);
+  for (let i = 0; i < img.rgba.length; i += 4) {
+    hdr[i] = Math.round(Math.pow(img.rgba[i] / 255, 2.2) * 255);
+    hdr[i + 1] = Math.round(Math.pow(img.rgba[i + 1] / 255, 2.2) * 255);
+    hdr[i + 2] = Math.round(Math.pow(img.rgba[i + 2] / 255, 2.2) * 255);
+    hdr[i + 3] = 255;
+  }
+  const hdrDet = visionCore.detectOccupiedSlotsFromRgba(hdr, img.width, img.height);
+  assert.equal(hdrDet.detectionPass, '1-linear-srgb-recovered');
+  assert.equal(hdrDet.slots.length, 39);
+  const hdrWork = hdrDet.recoveredRgba || hdr;
+  const hdrActual = hdrDet.slots.map(
+    (box) => visionCore.recognizeStackCountFromRgba(hdrWork, img.width, img.height, box).quantity
+  );
+  assert.deepEqual(hdrActual, expected);
+});
+
+test('visionCore v2.12.0: regression checks across real Currency, Expedition & Quad Tab screenshots', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const assetsDir = path.resolve(__dirname, '..', '..', 'public', 'assets', 'aistudio');
+
+  // Currency screenshot #2: fixes Exalted 118 (was 18), Annulment 2 (was 22), Glassblower 49 (was 490)
+  const ce4 = decodeTestPng(path.join(assetsDir, 'image_ce4d4df8.png'));
+  const ce4Det = visionCore.detectOccupiedSlotsFromRgba(ce4.rgba, ce4.width, ce4.height);
+  assert.equal(visionCore.recognizeStackCountFromRgba(ce4.rgba, ce4.width, ce4.height, ce4Det.slots[1]).quantity, 118);
+  assert.equal(visionCore.recognizeStackCountFromRgba(ce4.rgba, ce4.width, ce4.height, ce4Det.slots[5]).quantity, 2);
+  assert.equal(visionCore.recognizeStackCountFromRgba(ce4.rgba, ce4.width, ce4.height, ce4Det.slots[24]).quantity, 49);
+
+  // Currency screenshot #3: fixes 117 (was 7), 113 (was 13), 119 (was 19), Glassblower 40 (was 400)
+  const i11 = decodeTestPng(path.join(assetsDir, 'image_11887611.png'));
+  const i11Det = visionCore.detectOccupiedSlotsFromRgba(i11.rgba, i11.width, i11.height);
+  assert.equal(visionCore.recognizeStackCountFromRgba(i11.rgba, i11.width, i11.height, i11Det.slots[1]).quantity, 117);
+  assert.equal(visionCore.recognizeStackCountFromRgba(i11.rgba, i11.width, i11.height, i11Det.slots[4]).quantity, 113);
+  assert.equal(visionCore.recognizeStackCountFromRgba(i11.rgba, i11.width, i11.height, i11Det.slots[18]).quantity, 119);
+  assert.equal(visionCore.recognizeStackCountFromRgba(i11.rgba, i11.width, i11.height, i11Det.slots[22]).quantity, 40);
+
+  // Expedition screenshot: 10/10 exact (including 4-digit 3138)
+  const exp = decodeTestPng(path.join(assetsDir, 'image_e361cc12.png'));
+  const expDet = visionCore.detectOccupiedSlotsFromRgba(exp.rgba, exp.width, exp.height);
+  const expActual = expDet.slots.map(
+    (box) => visionCore.recognizeStackCountFromRgba(exp.rgba, exp.width, exp.height, box).quantity
+  );
+  assert.deepEqual(expActual, [2, 3138, 22, 6, 6, 2, 1, 1, 1, 1]);
+
+  // Quad Tab screenshot: non-stackable items must stay quantity 1 with zero false OCR fallback
+  const quad = decodeTestPng(path.join(assetsDir, 'image_a2db819a.png'));
+  const quadDet = visionCore.detectOccupiedSlotsFromRgba(quad.rgba, quad.width, quad.height);
+  assert.equal(quadDet.slots.length, 55);
+  for (const box of quadDet.slots) {
+    const r = visionCore.recognizeStackCountFromRgba(quad.rgba, quad.width, quad.height, box);
+    assert.equal(r.quantity, 1);
+    assert.equal(r.needsOcrFallback, false);
+  }
+
+  // Wiring guard: poe2Vision.js must call recognizeStackCountFromRgba directly and gate Tesseract on needsOcrFallback
+  const visionJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'poe2Vision.js'), 'utf8');
+  assert.equal(/vc\.recognizeStackCountFromRgba\(rgba,\s*W,\s*H,\s*box\)/.test(visionJs), true);
+  assert.equal(/recognized\.needsOcrFallback/.test(visionJs), true);
+});
+
+

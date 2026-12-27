@@ -98,37 +98,29 @@ window.ExileLensVision = (() => {
   }
 
   /**
-   * Produces a 4x upscaled black-on-white PNG crop containing ONLY the isolated
-   * top-left stack digits (stripped of all bright icon highlights) for high-precision OCR.
+   * Produces a 4x/5x upscaled black-on-white PNG crop from a tight binary digit mask
+   * for rare low-confidence OCR fallback cases.
    */
-  function extractBinarizedDigitCrop(rgba, width, height, box) {
-    const vc = core();
-    const isolated = vc.extractIsolatedStackDigits(rgba, width, height, box);
-    if (!isolated.hasDigits || !isolated.mask) {
-      return { hasDigits: false, dataUrl: null, maxDigits: 0 };
-    }
-    const isSmall = Boolean(box.isSmallQuad || box.w < 38);
+  function renderDigitMaskDataUrl(mask, maskW, maskH, isSmall) {
+    if (!mask || maskW <= 0 || maskH <= 0) return null;
     const scale = isSmall ? 5 : 4;
     const pad = 18;
     const c = document.createElement('canvas');
-    c.width = isolated.width * scale + pad * 2;
-    c.height = isolated.height * scale + pad * 2;
+    c.width = maskW * scale + pad * 2;
+    c.height = maskH * scale + pad * 2;
     const ctx = c.getContext('2d');
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.fillStyle = '#000000';
-    for (let y = 0; y < isolated.height; y++) {
-      for (let x = 0; x < isolated.width; x++) {
-        if (isolated.mask[y * isolated.width + x]) {
+    for (let y = 0; y < maskH; y++) {
+      const rowOff = y * maskW;
+      for (let x = 0; x < maskW; x++) {
+        if (mask[rowOff + x]) {
           ctx.fillRect(pad + x * scale, pad + y * scale, scale, scale);
         }
       }
     }
-    return {
-      hasDigits: true,
-      dataUrl: c.toDataURL('image/png'),
-      maxDigits: isolated.expectedMaxDigits || 5,
-    };
+    return c.toDataURL('image/png');
   }
 
   function isTrustedIconUrl(url) {
@@ -557,19 +549,26 @@ window.ExileLensVision = (() => {
       const strokes = box.shape === 'tall' ? 0 : vc.detectBottomRightRomanStrokes(rgba, W, H, box);
       const entry = vc.resolveTieredItemEntry(best.tpl.entries, strokes);
       if (!entry) continue;
-      const digitCrop = extractBinarizedDigitCrop(rgba, W, H, box);
+      const recognized = vc.recognizeStackCountFromRgba(rgba, W, H, box);
+      const quantity = recognized.hasDigits && recognized.quantity >= 1 ? recognized.quantity : 1;
 
       const idx = matched.length;
-      if (digitCrop.hasDigits && digitCrop.dataUrl) {
-        digitCropsToOcr.push({
-          index: idx,
-          dataUrl: digitCrop.dataUrl,
-          maxDigits: digitCrop.maxDigits,
-        });
+      if (recognized.hasDigits && recognized.needsOcrFallback && recognized.mask) {
+        const isSmall = Boolean(box.isSmallQuad || box.w < 38);
+        const dataUrl = renderDigitMaskDataUrl(recognized.mask, recognized.width, recognized.height, isSmall);
+        if (dataUrl) {
+          digitCropsToOcr.push({
+            index: idx,
+            dataUrl,
+            maxDigits: recognized.expectedMaxDigits || 5,
+          });
+        }
       }
 
       const unitChaos = Number(entry.chaosValue) || 0;
+      const totalChaos = Number((unitChaos * quantity).toFixed(2));
       const unitDivine = Number((unitChaos / divRate).toFixed(4));
+      const totalDivine = Number((totalChaos / divRate).toFixed(4));
 
       matchedBoxes.push({
         x: box.x,
@@ -589,11 +588,11 @@ window.ExileLensVision = (() => {
         shape: box.shape,
         isLarge2x2: Boolean(box.isLarge2x2),
         isSmallQuad: box.isSmallQuad,
-        quantity: 1,
+        quantity,
         unitChaosValue: unitChaos,
-        totalChaosValue: unitChaos,
+        totalChaosValue: totalChaos,
         unitDivineValue: unitDivine,
-        totalDivineValue: unitDivine,
+        totalDivineValue: totalDivine,
         confidence: Number(Math.min(0.99, Math.max(0.55, rawScore)).toFixed(3)),
         iconUrl: entry.iconUrl,
         xPct: (box.x / W) * 100,
