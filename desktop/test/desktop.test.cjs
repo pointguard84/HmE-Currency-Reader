@@ -1119,8 +1119,23 @@ test('visionCore v2.9.0: verifyStashPanelFromRgba rejects bright Hideout scenes 
   assert.equal(verHideout.reason, 'not-dark-stash-frame');
 
   const stash = createCanvasBuffer(w, h, [22, 24, 28, 255]);
-  for (let i = 0; i < 4; i++) {
-    paintSlot(stash, w, h, 30 + i * 76, 40, 56, 56, [14, 18, 46], [215, 175, 95]);
+  // Authentic PoE2 metallic outer panel border & 2 rows of framed slots
+  for (let x = 14; x < w - 14; x++) {
+    for (const y of [14, 15, h - 16, h - 15]) {
+      const k = (y * w + x) * 4;
+      stash[k] = 74; stash[k + 1] = 66; stash[k + 2] = 50;
+    }
+  }
+  for (let y = 14; y < h - 14; y++) {
+    for (const x of [14, 15, w - 16, w - 15]) {
+      const k = (y * w + x) * 4;
+      stash[k] = 74; stash[k + 1] = 66; stash[k + 2] = 50;
+    }
+  }
+  for (let r = 0; r < 2; r++) {
+    for (let i = 0; i < 4; i++) {
+      paintSlot(stash, w, h, 30 + i * 76, 40 + r * 84, 56, 56, [14, 18, 46], [215, 175, 95]);
+    }
   }
   const verStash = visionCore.verifyStashPanelFromRgba(stash, w, h);
   assert.equal(verStash.isRealStash, true, 'Authentic PoE2 Stash Tab must pass verifyStashPanelFromRgba');
@@ -1157,4 +1172,92 @@ test('v2.9.0 architecture: valid PNG/ICO tray & app icon assets, zero SVG tray i
   assert.ok(Array.isArray(pkg.build?.asarUnpack) && pkg.build.asarUnpack.includes('assets/**/*'), 'desktop/package.json must unpack assets/**/* for Windows ICO loading');
 });
 
+// =========================================================================
+// 11. v2.10.0 Upgrades: Zero False Opens in Map Combat (2D UI Geometry Gate,
+//     Strict Rejection of 2B-bright-fallback, 3-Tick Static & Pre-Match Shield)
+// =========================================================================
+test('visionCore v2.10.0: measureStashUiGeometry & verifyStashPanelFromRgba block dark map combat, frost blobs & horizontal loot bars', () => {
+  const w = 480;
+  const h = 480;
 
+  // 1) Dark map combat with bright orange fire/spell blobs (previously fooled 2B-bright-fallback!)
+  const fireMap = createCanvasBuffer(w, h, [16, 15, 18, 255]);
+  for (let i = 0; i < 12; i++) {
+    const cx = 60 + (i % 4) * 95;
+    const cy = 70 + Math.floor(i / 4) * 115;
+    for (let dy = -16; dy <= 16; dy++) {
+      for (let dx = -16; dx <= 16; dx++) {
+        if (dx * dx + dy * dy <= 256) {
+          const k = ((cy + dy) * w + (cx + dx)) * 4;
+          fireMap[k] = 240; fireMap[k + 1] = 145; fireMap[k + 2] = 45;
+        }
+      }
+    }
+  }
+  assert.equal(visionCore.measureStashUiGeometry(fireMap, w, h).hasUiFrame, false, 'Organic fire spell blobs must fail 2D UI geometry');
+  assert.equal(visionCore.verifyStashPanelFromRgba(fireMap, w, h).isRealStash, false, 'Dark combat fire map must NEVER open Summary');
+
+  // 2) Dark map with horizontal ground loot labels (many horizontal edges, almost zero vertical runs)
+  const lootMap = createCanvasBuffer(w, h, [14, 15, 18, 255]);
+  for (let i = 0; i < 8; i++) {
+    const lx = 80 + (i % 2) * 140;
+    const ly = 60 + i * 44;
+    for (let y = ly; y < ly + 16; y++) {
+      for (let x = lx; x < lx + 140; x++) {
+        const isBorder = y === ly || y === ly + 15 || x === lx || x === lx + 139;
+        const k = (y * w + x) * 4;
+        lootMap[k] = isBorder ? 175 : 14;
+        lootMap[k + 1] = isBorder ? 145 : 18;
+        lootMap[k + 2] = isBorder ? 85 : 46;
+      }
+    }
+  }
+  const lootGeo = visionCore.measureStashUiGeometry(lootMap, w, h);
+  assert.equal(lootGeo.hasUiFrame, false, `Horizontal ground loot labels must fail 2D UI geometry (vLongRuns=${lootGeo.vLongRuns})`);
+  assert.equal(visionCore.verifyStashPanelFromRgba(lootMap, w, h).isRealStash, false, 'Ground loot bars must NEVER open Summary');
+
+  // 3) Dark map with crisp 2D UI frame lines AND bright warm blobs (no PoE2 indigo slots -> 2B fallback MUST be rejected!)
+  const nonIndigoUi = createCanvasBuffer(w, h, [16, 16, 18, 255]);
+  for (let r = 0; r < 4; r++) {
+    for (let c = 0; c < 4; c++) {
+      const bx = 40 + c * 96;
+      const by = 40 + r * 96;
+      for (let x = bx; x < bx + 64; x++) {
+        for (const y of [by, by + 63]) {
+          const k = (y * w + x) * 4;
+          nonIndigoUi[k] = 75; nonIndigoUi[k + 1] = 68; nonIndigoUi[k + 2] = 52;
+        }
+      }
+      for (let y = by; y < by + 64; y++) {
+        for (const x of [bx, bx + 63]) {
+          const k = (y * w + x) * 4;
+          nonIndigoUi[k] = 75; nonIndigoUi[k + 1] = 68; nonIndigoUi[k + 2] = 52;
+        }
+      }
+      // Bright warm spell/non-indigo center (triggers 2B-bright-fallback in detectOccupiedSlotsFromRgba)
+      for (let y = by + 18; y < by + 46; y++) {
+        for (let x = bx + 18; x < bx + 46; x++) {
+          const k = (y * w + x) * 4;
+          nonIndigoUi[k] = 225; nonIndigoUi[k + 1] = 175; nonIndigoUi[k + 2] = 85;
+        }
+      }
+    }
+  }
+  const det2b = visionCore.detectOccupiedSlotsFromRgba(nonIndigoUi, w, h);
+  assert.equal(det2b.detectionPass, '2B-bright-fallback');
+  const ver2b = visionCore.verifyStashPanelFromRgba(nonIndigoUi, w, h);
+  assert.equal(ver2b.isRealStash, false, 'verifyStashPanelFromRgba must STRICTLY reject 2B-bright-fallback');
+});
+
+test('v2.10.0 architecture: strict combat-safe open confirmation, 2D UI geometry gate & scan-before-show guard', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const vcSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'visionCore.cjs'), 'utf8');
+  const scannerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'scanner.html'), 'utf8');
+
+  assert.equal(/function measureStashUiGeometry/.test(vcSrc), true, 'visionCore.cjs must implement measureStashUiGeometry');
+  assert.equal(/det\.detectionPass\s*!==\s*'2B-bright-fallback'/.test(vcSrc), true, 'verifyStashPanelFromRgba must strictly exclude 2B-bright-fallback');
+  assert.equal(/needsItemMatchConfirm/.test(vcSrc) && /needsItemMatchConfirm/.test(scannerSrc), true, 'Low-slot detections must require pre-open item match confirmation');
+  assert.equal(/meanDiff\s*<=\s*2\.2\s*&&\s*openCmp\.changedCells\s*<=\s*3/.test(scannerSrc), true, 'scanner.html must enforce strict static ROI threshold before opening');
+  assert.equal(/watchMode\s*===\s*'track-processor'\s*\?\s*3\s*:\s*2/.test(scannerSrc), true, 'scanner.html must require 3 static ticks (track-processor) or 2 ticks (thumb-fallback)');
+});

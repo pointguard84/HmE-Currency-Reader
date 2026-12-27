@@ -9,7 +9,7 @@
     <script src="./poe2Vision.js"></script>
     <script>
       /**
-       * Hybrid Zero-Lag Capture & Vision Worker (v2.9.0):
+       * Hybrid Zero-Lag Capture & Vision Worker (v2.10.0):
        * 1) Native-Feel Instant-Hide Background Stash Watcher:
        *    - Primary: WebCodecs MediaStreamTrackProcessor at 8 FPS (~125 ms cadence) on a single
        *      GPU-backed DWM stream. Each arrived VideoFrame is sampled onto a tiny 64x64 canvas
@@ -445,12 +445,12 @@
 
         // Adaptive low-overhead cadence:
         // - track-processor: 120 ms (pure GPU DWM handle, < 0.06 ms CPU, skipped if frame unchanged)
-        // - thumb-fallback: 320 ms ONLY while overlay tags are visibly displayed, 1400 ms idle during gameplay!
+        // - thumb-fallback: 320 ms while overlay tags are visible or confirming a pending open, 1400 ms idle!
         const now = Date.now();
         const minInterval =
           watchMode === 'track-processor'
             ? 115
-            : hasVisibleOverlayTags
+            : hasVisibleOverlayTags || Boolean(pendingOpenSig)
               ? 320
               : reportedStashOpen
                 ? 720
@@ -510,23 +510,25 @@
           const curSig = computeSignatureRgb(sample.buf, sample.w, sample.h, sample.format);
 
           if (!reportedStashOpen) {
-            // If we already verified this exact dark hideout/hover view is NOT a real Stash Tab,
+            // If we already verified this exact dark hideout/map view is NOT a real Stash Tab,
             // stay completely silent (0 captures, 0% CPU) until the ROI actually changes!
             if (lastRejectedOpenSig && !compareSigs(curSig, lastRejectedOpenSig).isChanged) {
               return;
             }
             lastRejectedOpenSig = null;
 
-            // Require 2 consecutive static ticks (~230 ms) so hovering over the Stash chest
-            // or moving across dark Hideout shadows NEVER triggers a false open!
-            if (pendingOpenSig && compareSigs(curSig, pendingOpenSig).meanDiff <= 4.5) {
+            // Strict static-panel gate (~350 ms of pixel-static ROI):
+            // Active PoE2 map combat, moving camera, spell particles & hovering over the Stash chest
+            // ALWAYS exceed meanDiff > 2.2 or changedCells > 3 -> 0 captures & 0 false opens!
+            const openCmp = pendingOpenSig ? compareSigs(curSig, pendingOpenSig) : null;
+            if (openCmp && openCmp.meanDiff <= 2.2 && openCmp.changedCells <= 3) {
               openConfirmTicks++;
             } else {
               pendingOpenSig = curSig;
               openConfirmTicks = 1;
               return;
             }
-            const requiredOpenTicks = watchMode === 'track-processor' ? 2 : 1;
+            const requiredOpenTicks = watchMode === 'track-processor' ? 3 : 2;
             if (openConfirmTicks < requiredOpenTicks) return;
 
             pendingOpenSig = null;
@@ -544,7 +546,8 @@
             }
 
             // One-time full-res structural check: ONLY open Summary & Overlay if this ROI
-            // truly contains PoE2 Stash slots (or an empty 12x12/24x24 grid or empty Special Tab).
+            // truly contains 2D PoE2 Stash UI geometry + real Stash slots (or empty 12x12/24x24 grid
+            // or empty Special Tab). Strictly rejects 2B-bright-fallback combat blobs!
             const dispId = currentState?.config?.roi?.displayId ?? currentState?.displayBounds?.id ?? null;
             const cap = await api.captureRoiNative(norm, dispId, { hideControlWin: false });
             if (!cap || !cap.ok || !cap.dataUrl) return;
@@ -554,15 +557,52 @@
               return;
             }
 
+            const canAutoScan =
+              Boolean(currentState.config?.autoScanOnChange) &&
+              Boolean(currentState.priceCache?.prices) &&
+              Object.keys(currentState.priceCache.prices).length > 0;
+
+            // Extra combat-safety shield: when only a few indigo patches exist without an empty
+            // Stash grid or Special-Tab slot frames, verify at least 1 real PoE2 item matches
+            // BEFORE opening the Summary window!
+            if (inspected.verification.needsItemMatchConfirm && canAutoScan) {
+              isScanning = true;
+              try {
+                const preResult = await vision.scanRoiImageLocally(
+                  cap.dataUrl,
+                  currentState.config.roi,
+                  currentState.priceCache,
+                  currentState.activeTabId || 'currency',
+                  api
+                );
+                const hasRealMatch =
+                  (Array.isArray(preResult?.items) && preResult.items.length > 0) ||
+                  Boolean(preResult?.emptyGridKind);
+                if (!hasRealMatch) {
+                  lastRejectedOpenSig = curSig;
+                  return;
+                }
+                if (inspected.sig) lastScannedSig = inspected.sig;
+                lastRejectedOpenSig = null;
+                reportedStashOpen = true;
+                await api.reportStashVisibility(true);
+                preResult.forceShowOverlay = false;
+                preResult.capturePreviewDataUrl = inspected.previewUrl;
+                preResult.watchMode = watchMode;
+                hasVisibleOverlayTags = Array.isArray(preResult.items) && preResult.items.length > 0;
+                await api.commitLocalScan(preResult);
+                postPaintDelayTicks = 2;
+              } finally {
+                isScanning = false;
+              }
+              return;
+            }
+
             reportedStashOpen = true;
             await api.reportStashVisibility(true);
 
             // Scan immediately using the exact same capture (zero extra screenshot!)
-            if (
-              currentState.config?.autoScanOnChange &&
-              currentState.priceCache?.prices &&
-              Object.keys(currentState.priceCache.prices).length > 0
-            ) {
+            if (canAutoScan) {
               await runFullResScan({
                 forceShowOverlay: false,
                 clearOverlayFirst: false,

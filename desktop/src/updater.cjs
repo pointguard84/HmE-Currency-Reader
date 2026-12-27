@@ -310,7 +310,7 @@ async function checkForGitUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.9.0',
+  currentVersion = '2.10.0',
   appDir = null,
   isPackaged = false,
   fetchImpl = fetch,

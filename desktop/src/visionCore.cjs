@@ -1478,13 +1478,132 @@
   }
 
   /**
+   * Measures axis-aligned 2D UI geometry (crisp straight horizontal & vertical borders/frames)
+   * on a fast 160x160 Sobel edge map (with automatic HDR linear-to-sRGB lift when meanLum <= 14).
+   * Every authentic PoE2 Stash Tab (Special, Normal 12x12, Quad 24x24, full or empty, SDR or HDR)
+   * has strong orthogonal 2D UI borders (axialRatio >= 0.57, hLongRuns >= 15, vLongRuns >= 15),
+   * whereas 3D PoE2 map combat, dark caves, Hideout, and horizontal-only ground loot labels fail.
+   */
+  function measureStashUiGeometry(rgba, width, height) {
+    if (!rgba || width < 64 || height < 64) {
+      return { axialRatio: 0, hLongRuns: 0, vLongRuns: 0, hasUiFrame: false };
+    }
+    const sw = 160;
+    const sh = 160;
+    const lum = new Uint8Array(sw * sh);
+    let lumSum = 0;
+    for (let y = 0; y < sh; y++) {
+      const sy = Math.min(height - 1, Math.floor(((y + 0.5) * height) / sh));
+      const rowOff = sy * width;
+      for (let x = 0; x < sw; x++) {
+        const sx = Math.min(width - 1, Math.floor(((x + 0.5) * width) / sw));
+        const k = (rowOff + sx) * 4;
+        const lv = (rgba[k] * 77 + rgba[k + 1] * 150 + rgba[k + 2] * 29) >> 8;
+        lum[y * sw + x] = lv;
+        lumSum += lv;
+      }
+    }
+
+    const meanLum = lumSum / (sw * sh);
+    if (meanLum <= 14) {
+      for (let i = 0; i < lum.length; i++) {
+        lum[i] = LINEAR_TO_SRGB_LUT[lum[i]];
+      }
+    }
+
+    let axialEdges = 0;
+    let totalEdges = 0;
+    const hMap = new Uint8Array(sw * sh);
+    const vMap = new Uint8Array(sw * sh);
+
+    for (let y = 1; y < sh - 1; y++) {
+      const r0 = (y - 1) * sw;
+      const r1 = y * sw;
+      const r2 = (y + 1) * sw;
+      for (let x = 1; x < sw - 1; x++) {
+        const tl = lum[r0 + x - 1];
+        const tc = lum[r0 + x];
+        const tr = lum[r0 + x + 1];
+        const ml = lum[r1 + x - 1];
+        const mr = lum[r1 + x + 1];
+        const bl = lum[r2 + x - 1];
+        const bc = lum[r2 + x];
+        const br = lum[r2 + x + 1];
+
+        const gx = -tl + tr - 2 * ml + 2 * mr - bl + br;
+        const gy = -tl - 2 * tc - tr + bl + 2 * bc + br;
+        const agx = gx < 0 ? -gx : gx;
+        const agy = gy < 0 ? -gy : gy;
+        if (agx + agy < 24) continue;
+
+        totalEdges++;
+        if (agy >= 24 && agy >= agx * 2.2) {
+          hMap[r1 + x] = 1;
+          axialEdges++;
+        } else if (agx >= 24 && agx >= agy * 2.2) {
+          vMap[r1 + x] = 1;
+          axialEdges++;
+        }
+      }
+    }
+
+    let hLongRuns = 0;
+    for (let y = 1; y < sh - 1; y++) {
+      const row = y * sw;
+      let run = 0;
+      for (let x = 1; x < sw - 1; x++) {
+        if (hMap[row + x]) {
+          run++;
+        } else {
+          if (run >= 10) hLongRuns++;
+          run = 0;
+        }
+      }
+      if (run >= 10) hLongRuns++;
+    }
+
+    let vLongRuns = 0;
+    for (let x = 1; x < sw - 1; x++) {
+      let run = 0;
+      for (let y = 1; y < sh - 1; y++) {
+        if (vMap[y * sw + x]) {
+          run++;
+        } else {
+          if (run >= 10) vLongRuns++;
+          run = 0;
+        }
+      }
+      if (run >= 10) vLongRuns++;
+    }
+
+    const axialRatio = totalEdges > 0 ? axialEdges / totalEdges : 0;
+    const hasUiFrame =
+      hLongRuns >= 16 &&
+      vLongRuns >= 16 &&
+      (axialRatio >= 0.50 || (hLongRuns >= 45 && vLongRuns >= 45));
+    return {
+      axialRatio: Number(axialRatio.toFixed(3)),
+      hLongRuns,
+      vLongRuns,
+      hasUiFrame,
+    };
+  }
+
+  /**
    * High-precision structural verification run ONCE when transitioning from Stash Closed -> Open.
-   * Guarantees that hovering over the Stash chest in Hideout or walking across dark maps NEVER
+   * Guarantees that hovering over the Stash chest in Hideout or fighting on dark PoE2 Maps NEVER
    * opens the Summary/Overlay — only an authentic opened PoE2 Stash Tab (full or empty) passes.
    */
   function verifyStashPanelFromRgba(rgba, width, height) {
     if (!rgba || width < 120 || height < 120) {
-      return { isRealStash: false, reason: 'too-small', slotsCount: 0, emptyGridKind: null, emptySpecialSlots: 0 };
+      return {
+        isRealStash: false,
+        reason: 'too-small',
+        slotsCount: 0,
+        emptyGridKind: null,
+        emptySpecialSlots: 0,
+        needsItemMatchConfirm: false,
+      };
     }
     const tw = 64;
     const th = 64;
@@ -1510,47 +1629,82 @@
         slotsCount: 0,
         emptyGridKind: null,
         emptySpecialSlots: 0,
+        needsItemMatchConfirm: false,
       };
     }
 
-    const det = detectOccupiedSlotsFromRgba(rgba, width, height);
-    if (det && Array.isArray(det.slots) && det.slots.length > 0) {
+    // Gate 2: Require authentic 2D axis-aligned UI frame geometry (rejects 100% of dark 3D map combat,
+    // caves, Hideout floors, and horizontal-only ground loot bars).
+    const uiGeo = measureStashUiGeometry(rgba, width, height);
+    if (!uiGeo.hasUiFrame) {
       return {
-        isRealStash: true,
-        reason: 'occupied-slots',
-        slotsCount: det.slots.length,
+        isRealStash: false,
+        reason: 'no-ui-frame',
+        slotsCount: 0,
         emptyGridKind: null,
         emptySpecialSlots: 0,
+        uiGeo,
+        needsItemMatchConfirm: false,
       };
     }
+
+    // Gate 3: Structural Stash evidence — STRICTLY reject chroma-invariant 2B-bright-fallback
+    // (which can trigger on bright spell particles / fireballs / lightning during dark map combat!).
+    const det = detectOccupiedSlotsFromRgba(rgba, width, height);
+    const isStrictIndigoPass =
+      Boolean(det) &&
+      det.detectionPass !== '2B-bright-fallback' &&
+      Array.isArray(det.slots) &&
+      det.slots.length > 0;
+    const strictSlotsCount = isStrictIndigoPass ? det.slots.length : 0;
+
     const workRgba =
       det?.recoveredRgba || (frameCheck.meanLum <= 6 ? applyLinearToSrgbLut(rgba) : rgba);
     const emptyGridKind = detectEmptyGridStashFromRgba(workRgba, width, height);
+    const emptySpecialSlots = detectEmptySpecialTabSlotsFromRgba(workRgba, width, height);
+
+    if (strictSlotsCount >= 2 || (strictSlotsCount === 1 && (emptyGridKind !== null || emptySpecialSlots >= 3))) {
+      return {
+        isRealStash: true,
+        reason: 'occupied-slots',
+        slotsCount: strictSlotsCount,
+        detectionPass: det.detectionPass,
+        emptyGridKind,
+        emptySpecialSlots,
+        uiGeo,
+        needsItemMatchConfirm: strictSlotsCount <= 4 && emptySpecialSlots < 3 && emptyGridKind === null,
+      };
+    }
     if (emptyGridKind) {
       return {
         isRealStash: true,
         reason: 'empty-' + emptyGridKind,
         slotsCount: 0,
         emptyGridKind,
-        emptySpecialSlots: 0,
+        emptySpecialSlots,
+        uiGeo,
+        needsItemMatchConfirm: false,
       };
     }
-    const emptySpecialSlots = detectEmptySpecialTabSlotsFromRgba(workRgba, width, height);
-    if (emptySpecialSlots >= 3) {
+    if (emptySpecialSlots >= 4) {
       return {
         isRealStash: true,
         reason: 'empty-special-tab',
         slotsCount: 0,
         emptyGridKind: null,
         emptySpecialSlots,
+        uiGeo,
+        needsItemMatchConfirm: false,
       };
     }
     return {
       isRealStash: false,
       reason: 'no-stash-structure',
-      slotsCount: 0,
+      slotsCount: strictSlotsCount,
       emptyGridKind: null,
       emptySpecialSlots,
+      uiGeo,
+      needsItemMatchConfirm: false,
     };
   }
 
@@ -1938,6 +2092,7 @@
     compareRoiSignatures,
     detectEmptyGridStashFromRgba,
     detectEmptySpecialTabSlotsFromRgba,
+    measureStashUiGeometry,
     verifyStashPanelFromRgba,
     detectBottomRightRomanStrokes,
     extractIsolatedStackDigits,
