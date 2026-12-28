@@ -1285,7 +1285,17 @@
    * so our own price tags NEVER trigger false hides, and checks spatial spread so a single
    * localized hover tooltip covering 1-2 adjacent slots does NOT cause flicker.
    */
-  function haveOverlaidSlotsChanged(curBuf, width, height, channelOrder, baseBuf, items) {
+  function haveOverlaidSlotsChanged(
+    curBuf,
+    width,
+    height,
+    channelOrder,
+    baseBuf,
+    items,
+    baseChannelOrder = 'rgba',
+    baseWidth = 0,
+    baseHeight = 0
+  ) {
     if (
       !curBuf ||
       !baseBuf ||
@@ -1298,10 +1308,9 @@
       return { slotsChanged: false, changedCount: 0, totalChecked: 0, ratio: 0 };
     }
 
-    // baseBuf is always a clean RGBA snapshot (64x64 from scanner.html, or same WxH in unit tests)
-    let baseW = width;
-    let baseH = height;
-    if (baseBuf.length !== width * height * 4) {
+    let baseW = baseWidth > 0 ? baseWidth : width;
+    let baseH = baseHeight > 0 ? baseHeight : height;
+    if (baseBuf.length < baseW * baseH * 4) {
       if (baseBuf.length === 64 * 64 * 4) {
         baseW = 64;
         baseH = 64;
@@ -1310,7 +1319,8 @@
       }
     }
 
-    const isBgra = channelOrder === 'bgra';
+    const curIsBgra = channelOrder === 'bgra';
+    const baseIsBgra = baseChannelOrder === 'bgra';
     const lut = PERCEPTUAL_SIG_LUT;
     let totalChecked = 0;
     let changedCount = 0;
@@ -1338,12 +1348,12 @@
           const k = (rowOff + x) * 4;
           const bx = baseW === width ? x : Math.min(baseW - 1, Math.floor(((x + 0.5) * baseW) / width));
           const bk = (bRowOff + bx) * 4;
-          const r1 = lut[isBgra ? curBuf[k + 2] : curBuf[k]];
+          const r1 = lut[curIsBgra ? curBuf[k + 2] : curBuf[k]];
           const g1 = lut[curBuf[k + 1]];
-          const b1 = lut[isBgra ? curBuf[k] : curBuf[k + 2]];
-          const r0 = lut[baseBuf[bk]];
+          const b1 = lut[curIsBgra ? curBuf[k] : curBuf[k + 2]];
+          const r0 = lut[baseIsBgra ? baseBuf[bk + 2] : baseBuf[bk]];
           const g0 = lut[baseBuf[bk + 1]];
-          const b0 = lut[baseBuf[bk + 2]];
+          const b0 = lut[baseIsBgra ? baseBuf[bk] : baseBuf[bk + 2]];
           diffSum += (Math.abs(r1 - r0) + Math.abs(g1 - g0) + Math.abs(b1 - b0)) / 3;
           samples++;
         }
@@ -1351,7 +1361,8 @@
       if (samples === 0) continue;
       totalChecked++;
       const slotMeanDiff = diffSum / samples;
-      if (slotMeanDiff >= 20) {
+      // Threshold 28 ignores animated orb glow/YUV jitter (~4..14) while catching vanished/replaced items (~80..150)
+      if (slotMeanDiff >= 28) {
         changedCount++;
         const cx = it.xPct + it.wPct * 0.5;
         const cy = it.yPct + hPct * 0.5;
@@ -1363,10 +1374,10 @@
       return { slotsChanged: false, changedCount: 0, totalChecked: 0, ratio: 0 };
     }
     const ratio = changedCount / totalChecked;
-    // If >= 65% of overlaid items changed/vanished (or >= 75% on tiny 1-2 item tabs), it is a tab switch or stash close!
+    // If >= 65% of overlaid items vanished/changed across >= 2 quadrants (or >= 85% / all on 1-2 item tabs)
     const slotsChanged =
       totalChecked <= 2
-        ? ratio >= 0.75
+        ? changedCount === totalChecked
         : ratio >= 0.65 && (changedQuads.size >= 2 || ratio >= 0.85);
 
     return {

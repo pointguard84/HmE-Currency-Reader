@@ -186,7 +186,7 @@ async function checkForBranchCommitUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.13.0',
+  currentVersion = '2.13.1',
   mode = 'zip',
   fetchImpl = fetch,
 }) {
@@ -310,7 +310,7 @@ async function checkForPortableExeUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.13.0',
+  currentVersion = '2.13.1',
   fetchImpl = fetch,
 }) {
   const valid = validateGitConfig(repo, branch);
@@ -558,7 +558,7 @@ async function checkForGitUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.13.0',
+  currentVersion = '2.13.1',
   appDir = null,
   isPackaged = false,
   fetchImpl = fetch,

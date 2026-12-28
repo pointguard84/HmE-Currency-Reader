@@ -506,7 +506,7 @@
 
       <div class="status-line" id="statusBar">
         <span id="statusText">Standby — Overlay erscheint automatisch beim Öffnen des Stash (Summary per Button oder F9).</span>
-        <span class="mono" id="versionTag">v2.13.0 · 100% Lokal</span>
+        <span class="mono" id="versionTag">v2.13.1 · 100% Lokal</span>
       </div>
 
       <section class="workspace">
@@ -734,7 +734,7 @@
           `Liga: ${p.league || 'Lädt...'} · ${catCount} Kategorien aktiv · Preise in Divine · Stündlicher Sync` +
           (p.offlineFallback ? ' · Offline-Cache aktiv' : '');
         document.getElementById('versionTag').textContent =
-          `v${state.appVersion || '2.13.0'} · 100% Lokal`;
+          `v${state.appVersion || '2.13.1'} · 100% Lokal`;
 
         document.getElementById('kpiTotalDiv').textContent = fmtDiv(sum.grandTotalDivine || 0);
         document.getElementById('kpiTotalTabs').textContent =

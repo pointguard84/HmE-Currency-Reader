@@ -1745,6 +1745,54 @@ test('v2.13.0 architecture: optional Summary button (autoShow off by default), z
   assert.equal(/imageOrDataUrl\s*&&\s*imageOrDataUrl\.rgba/.test(visionJs), true, 'poe2Vision.js must accept raw RGBA objects directly');
 });
 
+test('v2.13.1 regression: strict same-pipeline watcher baseline prevents premature overlay vanish on HDR/YUV & DPI systems', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const scannerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'scanner.html'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.cjs'), 'utf8');
+
+  // scanner.html must NEVER compare live VideoFrame against captureRoiNative's cleanWatchBuf
+  assert.equal(/lastCleanWatchBuf/.test(scannerSrc), false, 'scanner.html must NOT use cross-pipeline lastCleanWatchBuf');
+  assert.equal(/lastPostOverlayBuf/.test(scannerSrc), true, 'scanner.html must compare against same-pipeline lastPostOverlayBuf');
+  assert.equal(/preScanWatchSig/.test(scannerSrc), true, 'isLiveFrameStillMatching must compare against same-pipeline preScanWatchSig');
+  assert.equal(/if\s*\(forceShowOverlay\)\s*\{\s*reportedStashOpen\s*=\s*true;/.test(scannerSrc), true, 'manual scan must sync reportedStashOpen = true');
+
+  // main.cjs must verify exact BGRA bitmap byte-length before zero-PNG transfer
+  assert.equal(/bgra\.length\s*===\s*bw\s*\*\s*bh\s*\*\s*4/.test(mainSrc), true, 'capture-roi-native must validate exact BGRA byte length');
+
+  // Shimmer / YUV jitter tolerance: +/-8 RGB noise on dark items must NOT trigger slotChanged
+  const w = 64;
+  const h = 64;
+  const baseBuf = createCanvasBuffer(w, h, [14, 15, 22, 255]);
+  const items = [
+    { xPct: 10, yPct: 10, wPct: 14, hPct: 14 },
+    { xPct: 42, yPct: 12, wPct: 14, hPct: 14 },
+    { xPct: 74, yPct: 14, wPct: 14, hPct: 14 },
+  ];
+  for (const it of items) {
+    paintSlot(
+      baseBuf,
+      w,
+      h,
+      Math.round((it.xPct / 100) * w),
+      Math.round((it.yPct / 100) * h),
+      Math.round((it.wPct / 100) * w),
+      Math.round((it.hPct / 100) * h),
+      [18, 22, 54],
+      [180, 145, 78]
+    );
+  }
+  const jittered = new Uint8ClampedArray(baseBuf);
+  for (let i = 0; i < jittered.length; i += 4) {
+    jittered[i] = Math.min(255, jittered[i] + 6);
+    jittered[i + 1] = Math.max(0, jittered[i + 1] - 5);
+    jittered[i + 2] = Math.min(255, jittered[i + 2] + 6);
+  }
+  const jitterRes = visionCore.haveOverlaidSlotsChanged(jittered, w, h, 'rgba', baseBuf, items, 'rgba', w, h);
+  assert.equal(jitterRes.slotsChanged, false, 'Minor YUV/shimmer jitter must NOT hide the overlay');
+});
+
+
 
 
 

@@ -9,23 +9,21 @@
     <script src="./poe2Vision.js"></script>
     <script>
       /**
-       * Hybrid Zero-Lag Capture & Vision Worker (v2.13.0):
-       * 1) Ultra-Responsive 20 FPS Instant-Hide Background Stash Watcher:
+       * Hybrid Zero-Lag Capture & Vision Worker (v2.13.1):
+       * 1) Ultra-Responsive 20 FPS Instant-Hide Background Stash Watcher (STRICT SAME-PIPELINE!):
        *    - Primary: WebCodecs MediaStreamTrackProcessor at 20 FPS (~50 ms cadence) on a single
        *      GPU-backed DWM stream. Each arrived VideoFrame is sampled onto a tiny 64x64 canvas
-       *      (< 0.06 ms CPU!) and skipped completely when no new frame arrived -> < 0.15% CPU, 0 FPS impact.
-       *    - The instant a tab switch (full-panel, perimeter-border, or overlaid-slot change) or
-       *      stash close is detected, fires `api.instantHideOverlay()` (< 1 ms) and clears live tags
-       *      so ZERO ghost numbers can ever linger across tab switches or stash close!
-       *    - Dark-dimmed frames (e.g. Windows Snipping Tool) retain 3-tick (~150 ms) hysteresis so
-       *      screenshots continue to capture the overlay cleanly.
+       *      (< 0.06 ms CPU!) and skipped completely when no new frame arrived -> < 0.15% CPU.
+       *    - CRITICAL INVARIANT: ALL watcher comparisons (`compareSigs`, `haveOverlaidSlotsChanged`,
+       *      `isLiveFrameStillMatching`) compare EXCLUSIVELY same-pipeline watcher frames (VideoFrame
+       *      vs VideoFrame, or thumb-fallback vs thumb-fallback) — NEVER cross-pipeline against
+       *      `captureRoiNative`! This guarantees rock-solid overlay persistence on HDR & DPI systems
+       *      with zero premature hides AND instant (~50 ms) hide on real tab switches or stash close!
        *    - Automatic Fallback: only triggers on true all-zero [0,0,0] frames (`maxChan <= 1`),
        *      using an adaptive 180 ms active / 900 ms idle tiny thumbnail cadence.
        * 2) Zero-PNG Full-Resolution Item & Tab Scan (on Tab Open/Switch or Manual Scan ONLY):
        *    - Uses raw BGRA bitmap transfer from `api.captureRoiNative` (~1 ms vs ~200 ms PNG round-trip)
        *      at full physical monitor resolution — zero YUV color blur, zero PNG latency!
-       *    - Pre-commit live GPU frame verification + main-process `scanEpoch` guard guarantee that
-       *      switching tabs or closing the stash mid-scan NEVER paints stale ghost numbers!
        */
       const api = window.exileLensDesktop;
       const vision = window.ExileLensVision;
@@ -50,11 +48,14 @@
       let isScanning = false;
       let isTickRunning = false;
 
-      // ROI change, instant-hide, epoch & stash-open hysteresis state
+      // ROI change, instant-hide, epoch & SAME-PIPELINE watcher baselines
       let watcherEpoch = 0;
-      let lastScannedSig = null;
-      let lastPostOverlaySig = null;
-      let lastCleanWatchBuf = null;
+      let lastWatchPreScanSig = null;   // Same-pipeline sig captured right before scan
+      let lastPostOverlaySig = null;    // Same-pipeline sig captured ~200 ms AFTER overlay painted
+      let lastPostOverlayBuf = null;    // Same-pipeline buffer captured ~200 ms AFTER overlay painted
+      let lastPostOverlayW = 0;
+      let lastPostOverlayH = 0;
+      let lastPostOverlayFormat = 'rgba';
       let lastCommittedOverlayItems = [];
       let lastRejectedOpenSig = null;
       let pendingOpenSig = null;
@@ -183,6 +184,10 @@
         stopStream();
         if (watchMode !== 'thumb-fallback') {
           watchMode = 'thumb-fallback';
+          // Reset same-pipeline baselines when switching capture pipeline
+          lastWatchPreScanSig = null;
+          lastPostOverlaySig = null;
+          lastPostOverlayBuf = null;
           console.info('[ExileLens] Watcher fallback -> adaptive native thumbnail:', reason);
         }
       }
@@ -279,7 +284,7 @@
         fastCtx.drawImage(frame, sx, sy, sw, sh, 0, 0, 64, 64);
         const rgba = fastCtx.getImageData(0, 0, 64, 64).data;
         if (isMostlyPureBlack(rgba, 64, 64)) return null;
-        return { buf: rgba, w: 64, h: 64, format: 'rgba' };
+        return { buf: new Uint8Array(rgba), w: 64, h: 64, format: 'rgba' };
       }
 
       async function sampleWatchRoi(norm) {
@@ -358,16 +363,11 @@
 
       function inspectRawRgbaCapture(rgba, nw, nh) {
         try {
-          const sig = computeSignatureRgb(rgba, nw, nh, 'rgba');
           const verification = vc.verifyStashPanelFromRgba(rgba, nw, nh);
 
           rawStageCanvas.width = nw;
           rawStageCanvas.height = nh;
           rawStageCtx.putImageData(new ImageData(rgba, nw, nh), 0, 0);
-
-          // 64x64 clean pre-overlay snapshot for instant slot-level tab-switch / close detection
-          fastCtx.drawImage(rawStageCanvas, 0, 0, nw, nh, 0, 0, 64, 64);
-          const cleanWatchBuf = new Uint8Array(fastCtx.getImageData(0, 0, 64, 64).data);
 
           const maxSide = 180;
           const sc = Math.min(1, maxSide / Math.max(1, nw, nh));
@@ -384,8 +384,6 @@
             width: nw,
             height: nh,
             imageInput: { rgba, width: nw, height: nh },
-            sig,
-            cleanWatchBuf,
             previewUrl,
             verification,
           };
@@ -395,8 +393,6 @@
             width: 0,
             height: 0,
             imageInput: null,
-            sig: null,
-            cleanWatchBuf: null,
             previewUrl: null,
             verification: { isRealStash: false },
           };
@@ -410,12 +406,6 @@
             try {
               const nw = img.naturalWidth || 0;
               const nh = img.naturalHeight || 0;
-              watchCtx.drawImage(img, 0, 0, 160, 160);
-              const rgba160 = watchCtx.getImageData(0, 0, 160, 160).data;
-              const sig = computeSignatureRgb(rgba160, 160, 160, 'rgba');
-
-              fastCtx.drawImage(img, 0, 0, 64, 64);
-              const cleanWatchBuf = new Uint8Array(fastCtx.getImageData(0, 0, 64, 64).data);
 
               rawStageCanvas.width = nw;
               rawStageCanvas.height = nh;
@@ -437,8 +427,6 @@
                 width: nw,
                 height: nh,
                 imageInput: { rgba: fullRgba, width: nw, height: nh },
-                sig,
-                cleanWatchBuf,
                 previewUrl,
                 verification,
               });
@@ -448,8 +436,6 @@
                 width: 0,
                 height: 0,
                 imageInput: dataUrl,
-                sig: null,
-                cleanWatchBuf: null,
                 previewUrl: null,
                 verification: { isRealStash: false },
               });
@@ -461,8 +447,6 @@
               width: 0,
               height: 0,
               imageInput: dataUrl,
-              sig: null,
-              cleanWatchBuf: null,
               previewUrl: null,
               verification: { isRealStash: false },
             });
@@ -483,20 +467,24 @@
           width: 0,
           height: 0,
           imageInput: null,
-          sig: null,
-          cleanWatchBuf: null,
           previewUrl: null,
           verification: { isRealStash: false },
         };
       }
 
-      async function buildCapturePreviewAndSig(dataUrl) {
-        const { sig, previewUrl } = await decodeAndInspectCapture(dataUrl);
-        return { sig, previewUrl };
+      async function buildCapturePreview(dataUrl) {
+        const { previewUrl } = await decodeAndInspectCapture(dataUrl);
+        return { previewUrl };
       }
 
-      // Live GPU frame guard right before committing a scan so mid-scan close/tab-switch NEVER paints ghost numbers!
-      function isLiveFrameStillMatching(norm, cleanSig, cleanWatchBuf, items) {
+      /**
+       * SAME-PIPELINE live GPU frame guard right before committing a scan:
+       * Compares the current MediaStreamTrackProcessor VideoFrame ONLY against the
+       * preScanWatchFrame captured from the EXACT SAME MediaStreamTrackProcessor right before
+       * captureRoiNative started (NEVER against captureRoiNative!).
+       * Zero false aborts on HDR/DPI systems; 100% catches mid-scan stash close or tab switch!
+       */
+      function isLiveFrameStillMatching(norm, preScanWatchSig, preScanWatchBuf, items) {
         const live = sampleLatestVideoFrameNow(norm);
         if (!live) return true;
         const liveOpen = vc.detectStashOpenFromThumbnail(
@@ -507,18 +495,21 @@
           live.format
         );
         if (!liveOpen.isStillOpen) return false;
-        if (cleanSig) {
+        if (preScanWatchSig) {
           const liveSig = computeSignatureRgb(live.buf, live.w, live.h, live.format);
-          if (compareSigs(liveSig, cleanSig).isTabSwitch) return false;
+          if (compareSigs(liveSig, preScanWatchSig).isTabSwitch) return false;
         }
-        if (cleanWatchBuf && Array.isArray(items) && items.length > 0) {
+        if (preScanWatchBuf && Array.isArray(items) && items.length > 0) {
           const slotCheck = vc.haveOverlaidSlotsChanged(
             live.buf,
             live.w,
             live.h,
             live.format,
-            cleanWatchBuf,
-            items
+            preScanWatchBuf,
+            items,
+            'rgba',
+            64,
+            64
           );
           if (slotCheck.slotsChanged) return false;
         }
@@ -550,12 +541,20 @@
           const norm = getNormalizedRoi(currentState);
           let cap = preCaptured?.cap || null;
           let inspected = preCaptured?.inspected || null;
+          let preScanWatchSig = preCaptured?.watchSig || null;
+          let preScanWatchBuf = preCaptured?.watchBuf || null;
 
           if (!cap) {
             if (clearOverlayFirst && hasVisibleOverlayTags) {
               triggerInstantHide(true);
               await api.setOverlayCaptureMute(true);
-              await new Promise((r) => setTimeout(r, 40));
+              await new Promise((r) => setTimeout(r, 45));
+            }
+            // Capture same-pipeline watcher snapshot RIGHT BEFORE captureRoiNative!
+            const preLive = sampleLatestVideoFrameNow(norm);
+            if (preLive) {
+              preScanWatchSig = computeSignatureRgb(preLive.buf, preLive.w, preLive.h, preLive.format);
+              preScanWatchBuf = preLive.buf;
             }
             const dispId = currentState?.config?.roi?.displayId ?? currentState?.displayBounds?.id ?? null;
             cap = await api.captureRoiNative(norm, dispId, { hideControlWin: Boolean(hideControlWin) });
@@ -583,18 +582,15 @@
           if (verifyOpenBeforeCommit && !forceShowOverlay && !inspected.verification?.isRealStash) {
             triggerInstantHide(true);
             reportedStashOpen = false;
-            lastRejectedOpenSig = inspected.sig || null;
+            lastRejectedOpenSig = preScanWatchSig || null;
             lastCommittedOverlayItems = [];
-            lastCleanWatchBuf = null;
+            lastPostOverlaySig = null;
+            lastPostOverlayBuf = null;
             pendingChangeSig = null;
             stableChangeTicks = 0;
             await api.reportStashVisibility(false);
             return;
           }
-
-          const cleanSig = inspected.sig;
-          const previewUrl = inspected.previewUrl;
-          const cleanWatchBuf = inspected.cleanWatchBuf;
 
           const result = await vision.scanRoiImageLocally(
             inspected.imageInput || cap.dataUrl,
@@ -604,10 +600,10 @@
             api
           );
 
-          // Pre-commit race check: if stash closed or tab switched while scanning, abort cleanly!
+          // Pre-commit SAME-PIPELINE race check: if stash closed or tab switched mid-scan, abort cleanly!
           if (!forceShowOverlay) {
             const epochChanged = myWatcherEpoch !== watcherEpoch;
-            const liveStillValid = isLiveFrameStillMatching(norm, cleanSig, cleanWatchBuf, result.items);
+            const liveStillValid = isLiveFrameStillMatching(norm, preScanWatchSig, preScanWatchBuf, result.items);
             if (epochChanged || !reportedStashOpen || !liveStillValid) {
               triggerInstantHide(true);
               if (!liveStillValid) {
@@ -631,22 +627,28 @@
             }
           }
 
-          if (cleanSig) lastScannedSig = cleanSig;
-          if (cleanWatchBuf) lastCleanWatchBuf = cleanWatchBuf;
-          lastRejectedOpenSig = null;
-
           result.forceShowOverlay = Boolean(forceShowOverlay);
-          result.capturePreviewDataUrl = previewUrl;
+          result.capturePreviewDataUrl = inspected.previewUrl;
           result.watchMode = watchMode;
-          if (Number.isInteger(cap.captureEpoch)) {
+          if (!forceShowOverlay && Number.isInteger(cap.captureEpoch)) {
             result.scanEpoch = cap.captureEpoch;
           }
+
           const committed = await api.commitLocalScan(result);
           if (committed) {
+            if (forceShowOverlay) {
+              reportedStashOpen = true;
+            }
+            lastRejectedOpenSig = null;
+            if (preScanWatchSig) lastWatchPreScanSig = preScanWatchSig;
+            // Invalidate previous post-overlay baseline until DWM finishes compositing the new tags (~200 ms)
+            lastPostOverlaySig = null;
+            lastPostOverlayBuf = null;
             lastCommittedOverlayItems = Array.isArray(result.items) ? result.items : [];
             hasVisibleOverlayTags = lastCommittedOverlayItems.length > 0;
-            // Record same-pipeline 64x64 VideoFrame signature right after overlay paints (~100 ms at 20 FPS)
-            postPaintDelayTicks = 2;
+            pendingChangeSig = null;
+            stableChangeTicks = 0;
+            postPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
           } else {
             hasVisibleOverlayTags = false;
             lastCommittedOverlayItems = [];
@@ -712,12 +714,10 @@
             pendingOpenSig = null;
             openConfirmTicks = 0;
             closedMissCount++;
-            // Clear gameplay / desktop / broken border -> hide IMMEDIATELY on tick 1 (~50 ms!)
+            // Clear gameplay / desktop -> hide IMMEDIATELY on tick 1 (~50 ms!)
             // Dark-dimmed screens (e.g. Windows Snipping Tool) -> brief 3-tick (~150 ms) hysteresis
             const isClearlyNotDarkOverlay =
-              openCheck.darkRatio < 0.58 ||
-              openCheck.veryBrightRatio > 0.14 ||
-              openCheck.borderDarkRatio < 0.55;
+              openCheck.darkRatio < 0.48 || openCheck.veryBrightRatio > 0.16;
             const requiredMisses = isClearlyNotDarkOverlay
               ? 1
               : watchMode === 'track-processor'
@@ -761,30 +761,36 @@
             pendingOpenSig = null;
             openConfirmTicks = 0;
 
-            // Fast-path: reopening the EXACT same already-verified Stash Tab -> show immediately (~150 ms)!
+            // Fast-path: reopening the EXACT same already-verified Stash Tab (SAME-PIPELINE check!)
             const slotsStillIntact =
-              !lastCleanWatchBuf ||
+              !lastPostOverlayBuf ||
               lastCommittedOverlayItems.length === 0 ||
               !vc.haveOverlaidSlotsChanged(
                 sample.buf,
                 sample.w,
                 sample.h,
                 sample.format,
-                lastCleanWatchBuf,
-                lastCommittedOverlayItems
+                lastPostOverlayBuf,
+                lastCommittedOverlayItems,
+                lastPostOverlayFormat,
+                lastPostOverlayW,
+                lastPostOverlayH
               ).slotsChanged;
             const matchesKnownTab =
               slotsStillIntact &&
-              Boolean(lastScannedSig) &&
-              (!compareSigs(curSig, lastScannedSig).isChanged ||
+              ((Boolean(lastWatchPreScanSig) && !compareSigs(curSig, lastWatchPreScanSig).isChanged) ||
                 (Boolean(lastPostOverlaySig) && !compareSigs(curSig, lastPostOverlaySig).isChanged));
             if (matchesKnownTab) {
               reportedStashOpen = true;
               hasVisibleOverlayTags = lastCommittedOverlayItems.length > 0;
               await api.reportStashVisibility(true, { restoreCachedTab: true });
-              postPaintDelayTicks = 2;
+              postPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
               return;
             }
+
+            // Capture same-pipeline snapshot right before full-res captureRoiNative
+            const openWatchSig = curSig;
+            const openWatchBuf = new Uint8Array(sample.buf);
 
             // One-time full-res structural check (zero-PNG raw BGRA): ONLY open Overlay if this ROI
             // truly contains 2D PoE2 Stash UI geometry + real Stash slots (or empty 12x12/24x24 grid
@@ -823,11 +829,12 @@
                   lastRejectedOpenSig = curSig;
                   return;
                 }
-                if (!isLiveFrameStillMatching(norm, inspected.sig, inspected.cleanWatchBuf, preResult.items)) {
+                if (!isLiveFrameStillMatching(norm, openWatchSig, openWatchBuf, preResult.items)) {
                   return;
                 }
-                if (inspected.sig) lastScannedSig = inspected.sig;
-                if (inspected.cleanWatchBuf) lastCleanWatchBuf = inspected.cleanWatchBuf;
+                lastWatchPreScanSig = openWatchSig;
+                lastPostOverlaySig = null;
+                lastPostOverlayBuf = null;
                 lastRejectedOpenSig = null;
                 reportedStashOpen = true;
                 await api.reportStashVisibility(true, { restoreCachedTab: false });
@@ -841,7 +848,7 @@
                 if (committed) {
                   lastCommittedOverlayItems = Array.isArray(preResult.items) ? preResult.items : [];
                   hasVisibleOverlayTags = lastCommittedOverlayItems.length > 0;
-                  postPaintDelayTicks = 2;
+                  postPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
                 }
               } finally {
                 isScanning = false;
@@ -859,7 +866,12 @@
               await runFullResScan({
                 forceShowOverlay: false,
                 clearOverlayFirst: false,
-                preCaptured: { cap, inspected },
+                preCaptured: {
+                  cap,
+                  inspected,
+                  watchSig: openWatchSig,
+                  watchBuf: openWatchBuf,
+                },
               });
             }
             return;
@@ -873,31 +885,54 @@
           if (postPaintDelayTicks > 0) {
             postPaintDelayTicks--;
             if (postPaintDelayTicks === 0) {
-              // Capture signature right after our overlay tags painted so our own tags NEVER trigger a loop
+              // Capture SAME-PIPELINE signature & buffer right after DWM composited our overlay tags!
               lastPostOverlaySig = curSig;
+              lastPostOverlayBuf = new Uint8Array(sample.buf);
+              lastPostOverlayW = sample.w;
+              lastPostOverlayH = sample.h;
+              lastPostOverlayFormat = sample.format;
+              if (!lastWatchPreScanSig) lastWatchPreScanSig = curSig;
               pendingChangeSig = null;
               stableChangeTicks = 0;
             }
             return;
           }
 
-          const cmpClean = compareSigs(curSig, lastScannedSig);
-          const cmpPost = lastPostOverlaySig ? compareSigs(curSig, lastPostOverlaySig) : cmpClean;
+          // Wait until same-pipeline post-overlay baseline exists before evaluating tab changes
+          if (!lastPostOverlaySig) {
+            lastPostOverlaySig = curSig;
+            lastPostOverlayBuf = new Uint8Array(sample.buf);
+            lastPostOverlayW = sample.w;
+            lastPostOverlayH = sample.h;
+            lastPostOverlayFormat = sample.format;
+            if (!lastWatchPreScanSig) lastWatchPreScanSig = curSig;
+            return;
+          }
+
+          const cmpPost = compareSigs(curSig, lastPostOverlaySig);
+          const cmpPre = lastWatchPreScanSig ? compareSigs(curSig, lastWatchPreScanSig) : cmpPost;
           // Detect genuine tab switches (full panel, border change, OR overlaid item slots disappearing)
-          // while remaining 100% immune to localized single-item hover tooltips!
-          const tabChanged = cmpClean.isTabSwitch && cmpPost.isTabSwitch;
-          const slotChanged =
+          // STRICTLY comparing same-pipeline frames -> 0 false hides, 0 hover flicker!
+          const tabChanged = cmpPost.isTabSwitch && cmpPre.isTabSwitch;
+          const slotCheck =
             hasVisibleOverlayTags &&
-            Boolean(lastCleanWatchBuf) &&
-            lastCommittedOverlayItems.length > 0 &&
-            vc.haveOverlaidSlotsChanged(
-              sample.buf,
-              sample.w,
-              sample.h,
-              sample.format,
-              lastCleanWatchBuf,
-              lastCommittedOverlayItems
-            ).slotsChanged;
+            Boolean(lastPostOverlayBuf) &&
+            lastCommittedOverlayItems.length > 0
+              ? vc.haveOverlaidSlotsChanged(
+                  sample.buf,
+                  sample.w,
+                  sample.h,
+                  sample.format,
+                  lastPostOverlayBuf,
+                  lastCommittedOverlayItems,
+                  lastPostOverlayFormat,
+                  lastPostOverlayW,
+                  lastPostOverlayH
+                )
+              : { slotsChanged: false };
+          const slotChanged =
+            slotCheck.slotsChanged &&
+            (lastCommittedOverlayItems.length > 2 || cmpPost.changedCells >= 6);
 
           if (tabChanged || slotChanged) {
             // Native-feel instant hide (~50 ms!) on the very first frame the tab changes or closes!
@@ -946,7 +981,7 @@
           if (!free) return;
           isScanning = true;
           try {
-            const { previewUrl } = await buildCapturePreviewAndSig(payload.dataUrl);
+            const { previewUrl } = await buildCapturePreview(payload.dataUrl);
             const result = await vision.scanRoiImageLocally(
               payload.dataUrl,
               payload.roi,
@@ -967,9 +1002,11 @@
 
         api.onResetWatcher(() => {
           watcherEpoch++;
-          lastScannedSig = null;
+          lastWatchPreScanSig = null;
           lastPostOverlaySig = null;
-          lastCleanWatchBuf = null;
+          lastPostOverlayBuf = null;
+          lastPostOverlayW = 0;
+          lastPostOverlayH = 0;
           lastCommittedOverlayItems = [];
           lastRejectedOpenSig = null;
           pendingOpenSig = null;
@@ -984,6 +1021,9 @@
         api.onState((state) => {
           const prevDisp = currentState?.config?.roi?.displayId;
           currentState = state;
+          if (!isScanning && typeof state?.stashOpen === 'boolean') {
+            reportedStashOpen = state.stashOpen;
+          }
           if (Array.isArray(state?.liveOverlayItems)) {
             hasVisibleOverlayTags =
               state.liveOverlayItems.length > 0 &&
@@ -995,6 +1035,9 @@
             stopStream();
             consecutiveBlackFrames = 0;
             lastProcessedSeq = -1;
+            lastWatchPreScanSig = null;
+            lastPostOverlaySig = null;
+            lastPostOverlayBuf = null;
           }
           prewarmIconsIfReady();
         });

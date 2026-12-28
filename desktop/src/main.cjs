@@ -36,9 +36,9 @@ const {
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.13.0';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.13.1';
   } catch {
-    return '2.13.0';
+    return '2.13.1';
   }
 })();
 
@@ -1292,16 +1292,29 @@ ipcMain.handle('exilelens:capture-roi-native', async (_evt, norm, displayId, opt
     const cw = Math.max(16, Math.min(sz.width - cx, Math.round(nw * sz.width)));
     const ch = Math.max(16, Math.min(sz.height - cy, Math.round(nh * sz.height)));
 
-    // Zero-PNG raw BGRA bitmap transfer (~1 ms vs ~180 ms PNG encode + decode!)
+    // Zero-PNG raw BGRA bitmap transfer (~1 ms vs ~180 ms PNG encode + decode!), with exact byte-size guard
     const cropped = thumb.crop({ x: cx, y: cy, width: cw, height: ch });
     const cSz = cropped.getSize();
+    const bw = cSz.width || cw;
+    const bh = cSz.height || ch;
     const bgra = cropped.toBitmap();
+    if (bgra && bgra.length === bw * bh * 4) {
+      return {
+        ok: true,
+        bgra,
+        width: bw,
+        height: bh,
+        format: 'bgra',
+        captureEpoch,
+        displayId: disp.id,
+        hidControl,
+      };
+    }
     return {
       ok: true,
-      bgra,
-      width: cSz.width || cw,
-      height: cSz.height || ch,
-      format: 'bgra',
+      dataUrl: cropped.toDataURL(),
+      width: bw,
+      height: bh,
       captureEpoch,
       displayId: disp.id,
       hidControl,

@@ -117,9 +117,9 @@ function readDesktopVersion(): string {
   try {
     const pkgPath = path.resolve(__dirname, 'desktop', 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
-    return pkg.version || '2.13.0';
+    return pkg.version || '2.13.1';
   } catch {
-    return '2.13.0';
+    return '2.13.1';
   }
 }
 
