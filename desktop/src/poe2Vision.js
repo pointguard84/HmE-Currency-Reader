@@ -293,6 +293,7 @@ window.ExileLensVision = (() => {
     let canvas;
     let W;
     let H;
+    let rgba;
     if (typeof imageOrDataUrl === 'string') {
       const img = await loadImg(imageOrDataUrl);
       W = img.naturalWidth;
@@ -300,21 +301,29 @@ window.ExileLensVision = (() => {
       canvas = document.createElement('canvas');
       canvas.width = W;
       canvas.height = H;
-      canvas.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0);
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0);
+      rgba = ctx.getImageData(0, 0, W, H).data;
+    } else if (imageOrDataUrl && imageOrDataUrl.rgba && imageOrDataUrl.width > 0 && imageOrDataUrl.height > 0) {
+      W = imageOrDataUrl.width;
+      H = imageOrDataUrl.height;
+      rgba = imageOrDataUrl.rgba;
+      canvas = document.createElement('canvas');
+      canvas.width = W;
+      canvas.height = H;
+      canvas.getContext('2d', { willReadFrequently: true }).putImageData(new ImageData(rgba, W, H), 0, 0);
     } else {
       canvas = imageOrDataUrl;
       W = canvas.width;
       H = canvas.height;
+      rgba = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
     }
-
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    let rgba = ctx.getImageData(0, 0, W, H).data;
 
     await yieldToBrowser();
     const detection = vc.detectOccupiedSlotsFromRgba(rgba, W, H);
     if (detection.recoveredRgba && detection.recoveredRgba.length === rgba.length) {
       // Switch working canvas & RGBA to recovered sRGB so template matching,
-      // Roman numeral stroke detection, AND Tesseract digit OCR all see true sRGB contrast!
+      // Roman numeral stroke detection, AND digit recognition all see true sRGB contrast!
       const workCanvas = document.createElement('canvas');
       workCanvas.width = W;
       workCanvas.height = H;

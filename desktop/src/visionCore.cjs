@@ -1195,8 +1195,9 @@
   /**
    * Compares two 16x16x3 perceptual RGB signatures to distinguish:
    * - `isChanged`: any localized ROI delta (item hover, tooltip, or tab switch)
-   * - `isTabSwitch`: a true full-panel PoE2 Stash Tab switch spanning >= 3 quadrants & >= 7 of 16 coarse blocks,
-   *   strictly ignoring localized item-hover highlights and PoE2 item tooltips so overlays NEVER flicker!
+   * - `isTabSwitch`: a true PoE2 Stash Tab switch (full-panel shift OR outer-frame/perimeter change
+   *   across >= 3 quadrants), catching sparse/empty tabs & dark-map closes while strictly ignoring
+   *   localized item-hover highlights and PoE2 item tooltips so overlays NEVER flicker!
    */
   function compareRoiSignatures(a, b) {
     if (!a || !b || a.length !== b.length || a.length < 3) {
@@ -1206,6 +1207,7 @@
         unchangedCells: 0,
         changedQuadrants: 4,
         blocksChanged: 16,
+        perimeterChanged: 60,
         isChanged: true,
         isTabSwitch: true,
       };
@@ -1214,6 +1216,7 @@
     let diffSum = 0;
     let changedCells = 0;
     let unchangedCells = 0;
+    let perimeterChanged = 0;
     const quadChanged = [0, 0, 0, 0];
     const blockCounts = new Uint8Array(16);
 
@@ -1230,6 +1233,9 @@
         changedCells++;
         const gx = i & 15;
         const gy = i >> 4;
+        if (gx === 0 || gx === 15 || gy === 0 || gy === 15) {
+          perimeterChanged++;
+        }
         const qi = (gy >= 8 ? 2 : 0) + (gx >= 8 ? 1 : 0);
         quadChanged[qi]++;
         const bi = (gy >> 2) * 4 + (gx >> 2);
@@ -1239,7 +1245,7 @@
 
     let changedQuadrants = 0;
     for (let q = 0; q < 4; q++) {
-      if (quadChanged[q] >= 10) changedQuadrants++;
+      if (quadChanged[q] >= 8) changedQuadrants++;
     }
     let blocksChanged = 0;
     for (let bi = 0; bi < 16; bi++) {
@@ -1248,11 +1254,16 @@
 
     const meanDiff = diffSum / Math.max(1, cells);
     const isChanged = meanDiff >= 7.0 || changedCells >= 12;
-    const isTabSwitch =
-      changedCells >= 66 &&
+    const isFullPanelSwitch =
+      changedCells >= 46 &&
       changedQuadrants >= 3 &&
-      blocksChanged >= 7 &&
-      unchangedCells <= 135;
+      blocksChanged >= 6 &&
+      unchangedCells <= 165;
+    const isBorderSwitch =
+      perimeterChanged >= 14 &&
+      changedQuadrants >= 3 &&
+      changedCells >= 34;
+    const isTabSwitch = isFullPanelSwitch || isBorderSwitch;
 
     return {
       meanDiff: Number(meanDiff.toFixed(2)),
@@ -1260,8 +1271,110 @@
       unchangedCells,
       changedQuadrants,
       blocksChanged,
+      perimeterChanged,
       isChanged,
       isTabSwitch,
+    };
+  }
+
+  /**
+   * Checks whether the currently overlaid item slots themselves vanished or changed art
+   * (e.g. switching from a sparse Currency/Abyss/Essence tab to an empty Quad/Normal tab,
+   * or closing the stash onto a dark map/hideout).
+   * Strictly samples the upper-center interior of each slot (ABOVE the bottom 25% price tag)
+   * so our own price tags NEVER trigger false hides, and checks spatial spread so a single
+   * localized hover tooltip covering 1-2 adjacent slots does NOT cause flicker.
+   */
+  function haveOverlaidSlotsChanged(curBuf, width, height, channelOrder, baseBuf, items) {
+    if (
+      !curBuf ||
+      !baseBuf ||
+      width < 16 ||
+      height < 16 ||
+      curBuf.length < width * height * 4 ||
+      !Array.isArray(items) ||
+      items.length === 0
+    ) {
+      return { slotsChanged: false, changedCount: 0, totalChecked: 0, ratio: 0 };
+    }
+
+    // baseBuf is always a clean RGBA snapshot (64x64 from scanner.html, or same WxH in unit tests)
+    let baseW = width;
+    let baseH = height;
+    if (baseBuf.length !== width * height * 4) {
+      if (baseBuf.length === 64 * 64 * 4) {
+        baseW = 64;
+        baseH = 64;
+      } else {
+        return { slotsChanged: false, changedCount: 0, totalChecked: 0, ratio: 0 };
+      }
+    }
+
+    const isBgra = channelOrder === 'bgra';
+    const lut = PERCEPTUAL_SIG_LUT;
+    let totalChecked = 0;
+    let changedCount = 0;
+    const changedQuads = new Set();
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const it = items[idx];
+      if (!Number.isFinite(it?.xPct) || !Number.isFinite(it?.yPct) || !Number.isFinite(it?.wPct)) {
+        continue;
+      }
+      const hPct = Number.isFinite(it.hPct) ? it.hPct : it.wPct;
+      // Sample upper-center 50% of slot (y: 18%..62% of slot height -> completely above bottom price tag!)
+      const x0 = Math.max(0, Math.min(width - 1, Math.floor(((it.xPct + it.wPct * 0.25) / 100) * width)));
+      const x1 = Math.max(x0, Math.min(width - 1, Math.ceil(((it.xPct + it.wPct * 0.75) / 100) * width)));
+      const y0 = Math.max(0, Math.min(height - 1, Math.floor(((it.yPct + hPct * 0.18) / 100) * height)));
+      const y1 = Math.max(y0, Math.min(height - 1, Math.ceil(((it.yPct + hPct * 0.62) / 100) * height)));
+
+      let diffSum = 0;
+      let samples = 0;
+      for (let y = y0; y <= y1; y++) {
+        const rowOff = y * width;
+        const by = baseH === height ? y : Math.min(baseH - 1, Math.floor(((y + 0.5) * baseH) / height));
+        const bRowOff = by * baseW;
+        for (let x = x0; x <= x1; x++) {
+          const k = (rowOff + x) * 4;
+          const bx = baseW === width ? x : Math.min(baseW - 1, Math.floor(((x + 0.5) * baseW) / width));
+          const bk = (bRowOff + bx) * 4;
+          const r1 = lut[isBgra ? curBuf[k + 2] : curBuf[k]];
+          const g1 = lut[curBuf[k + 1]];
+          const b1 = lut[isBgra ? curBuf[k] : curBuf[k + 2]];
+          const r0 = lut[baseBuf[bk]];
+          const g0 = lut[baseBuf[bk + 1]];
+          const b0 = lut[baseBuf[bk + 2]];
+          diffSum += (Math.abs(r1 - r0) + Math.abs(g1 - g0) + Math.abs(b1 - b0)) / 3;
+          samples++;
+        }
+      }
+      if (samples === 0) continue;
+      totalChecked++;
+      const slotMeanDiff = diffSum / samples;
+      if (slotMeanDiff >= 20) {
+        changedCount++;
+        const cx = it.xPct + it.wPct * 0.5;
+        const cy = it.yPct + hPct * 0.5;
+        changedQuads.add((cy >= 50 ? 2 : 0) + (cx >= 50 ? 1 : 0));
+      }
+    }
+
+    if (totalChecked === 0) {
+      return { slotsChanged: false, changedCount: 0, totalChecked: 0, ratio: 0 };
+    }
+    const ratio = changedCount / totalChecked;
+    // If >= 65% of overlaid items changed/vanished (or >= 75% on tiny 1-2 item tabs), it is a tab switch or stash close!
+    const slotsChanged =
+      totalChecked <= 2
+        ? ratio >= 0.75
+        : ratio >= 0.65 && (changedQuads.size >= 2 || ratio >= 0.85);
+
+    return {
+      slotsChanged,
+      changedCount,
+      totalChecked,
+      changedQuads: changedQuads.size,
+      ratio: Number(ratio.toFixed(3)),
     };
   }
 
@@ -2629,6 +2742,7 @@
     detectStashOpenFromThumbnail,
     computeRoiSignatureRgb,
     compareRoiSignatures,
+    haveOverlaidSlotsChanged,
     detectEmptyGridStashFromRgba,
     detectEmptySpecialTabSlotsFromRgba,
     measureStashUiGeometry,

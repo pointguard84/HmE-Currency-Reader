@@ -287,7 +287,7 @@ export default function App() {
   };
 
   const tabs = status?.tabs && status.tabs.length > 0 ? status.tabs : FALLBACK_TABS;
-  const appVersion = status?.appVersion || '2.12.1';
+  const appVersion = status?.appVersion || '2.13.0';
   const league = status?.league || (loading ? 'Lade Liga…' : 'Standard');
   const totalItems = status?.totalItems ?? 0;
   const exeReady = Boolean(status?.portableExeReady);
@@ -517,10 +517,10 @@ export default function App() {
           </div>
           <div className="rounded-xl border border-[#232836] bg-[#11141D] p-5">
             <Layers className="h-5 w-5 text-[#E8C67D]" />
-            <h3 className="mt-3 text-sm font-semibold text-[#F2DFB4]">Top 15 Summary beim Öffnen</h3>
+            <h3 className="mt-3 text-sm font-semibold text-[#F2DFB4]">Optionales Top 15 Summary</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-[#9DA4B4]">
-              Erscheint automatisch mittig (ziehbar &amp; gespeichert), sobald die Truhe offen ist,
-              und zeigt sofort deine 15 wertvollsten Items tab-übergreifend.
+              Per Button in der App oder Hotkey (F9) jederzeit ein- und ausblendbar — optional auch
+              automatisch beim Öffnen des Stash.
             </p>
           </div>
           <div className="rounded-xl border border-[#232836] bg-[#11141D] p-5">

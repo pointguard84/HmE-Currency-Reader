@@ -36,9 +36,9 @@ const {
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.12.1';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.13.0';
   } catch {
-    return '2.12.1';
+    return '2.13.0';
   }
 })();
 
@@ -156,6 +156,8 @@ let priceCache;
 let lastPriceHash = '';
 let tabsCache;
 let liveOverlayItems = [];
+let lastVerifiedLiveItems = [];
+let overlayEpoch = 0;
 let activeTabId = 'currency';
 let overlayEnabled = true;
 let stashOpen = false;
@@ -166,7 +168,7 @@ let summaryProgrammaticMove = false;
 let isScanning = false;
 let scanWatchdogTimer = null;
 let isUpdating = false;
-let lastScanStatus = 'Standby — Overlay & Summary erscheinen automatisch, sobald dein PoE2 Stash geöffnet ist.';
+let lastScanStatus = 'Standby — Overlay erscheint automatisch beim Öffnen des Stash (Summary per Button oder F9).';
 let lastScanDiagnostics = null;
 let lastError = null;
 
@@ -220,7 +222,9 @@ function buildStatePayload() {
     priceCache,
     tabsCache,
     liveOverlayItems,
+    overlayEpoch,
     summary: buildOverOneDivineSummary(tabsCache, divineRate),
+    summaryVisible: Boolean(summaryWin && !summaryWin.isDestroyed() && summaryWin.isVisible()),
     activeTabId,
     overlayVisible: overlayEnabled,
     overlayCaptureMuted,
@@ -316,16 +320,18 @@ function syncSummaryWindowVisibility() {
   if (!summaryWin || summaryWin.isDestroyed()) return;
   const shouldShow = Boolean(
     !roiWin &&
-      ((overlayEnabled && stashOpen && !summaryDismissedForSession) || summaryManualOverride)
+      (summaryManualOverride ||
+        (Boolean(config?.summaryAutoShow) && overlayEnabled && stashOpen && !summaryDismissedForSession))
   );
   if (shouldShow) {
     if (!summaryWin.isVisible()) {
       syncSummaryWindowBounds();
-      broadcastState({ includeOverlay: false, includeScanner: false });
       summaryWin.showInactive();
+      broadcastState({ includeOverlay: false, includeScanner: false });
     }
   } else if (summaryWin.isVisible()) {
     summaryWin.hide();
+    broadcastState({ includeOverlay: false, includeScanner: false });
   }
 }
 
@@ -374,6 +380,7 @@ function recalculateTabsFromPrices() {
     rollUpTabTotals(tab, divRate);
   }
   liveOverlayItems = liveOverlayItems.map((i) => remapItemWithPrices(i, prices, divRate));
+  lastVerifiedLiveItems = lastVerifiedLiveItems.map((i) => remapItemWithPrices(i, prices, divRate));
   persistTabsCache();
 }
 
@@ -829,12 +836,13 @@ function toggleSummaryWindow() {
     summaryManualOverride = false;
     if (stashOpen) summaryDismissedForSession = true;
     summaryWin.hide();
+    broadcastState({ includeOverlay: false, includeScanner: false });
   } else {
     summaryDismissedForSession = false;
-    summaryManualOverride = !stashOpen;
+    summaryManualOverride = true;
     syncSummaryWindowBounds();
-    broadcastState({ includeOverlay: false, includeScanner: false });
     summaryWin.showInactive();
+    broadcastState({ includeOverlay: false, includeScanner: false });
   }
 }
 
@@ -974,7 +982,7 @@ function createSystemTray() {
   const buildMenu = () =>
     Menu.buildFromTemplate([
       { label: 'Steuerung öffnen', click: () => createControlWindow() },
-      { label: `Summary ≥ 1 div (${config.hotkey})`, click: () => toggleSummaryWindow() },
+      { label: `Top 15 Summary ein-/ausblenden (${config.hotkey})`, click: () => toggleSummaryWindow() },
       { label: 'Erfassungsbereich (ROI) wählen', click: () => openRoiSelectorWindow() },
       { label: 'Bereich jetzt scannen', click: () => triggerManualLiveScan({ forceShowOverlay: true }) },
       { type: 'separator' },
@@ -1063,11 +1071,13 @@ app.whenReady().then(async () => {
     hotkey: 'F9',
     summaryPosition: centeredSummaryPos,
     summaryPositionCustomized: false,
+    summaryAutoShow: false,
     autoScanOnChange: true,
     leagueOverride: null,
     extraCategories: [],
     ...savedConfig,
     roi: mergedRoi,
+    summaryAutoShow: Boolean(savedConfig?.summaryAutoShow),
     summaryPositionCustomized: Boolean(savedConfig?.summaryPositionCustomized),
     summaryPosition:
       savedConfig?.summaryPositionCustomized && savedConfig?.summaryPosition
@@ -1237,9 +1247,10 @@ ipcMain.handle('exilelens:capture-roi-native', async (_evt, norm, displayId, opt
       hidSummary = true;
     }
     if (hidControl || hidSummary) {
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, 75));
     }
 
+    const captureEpoch = overlayEpoch;
     const sf = Math.max(1, Number(disp.scaleFactor) || 1);
     let reqW = Math.max(320, Math.round(disp.bounds.width * sf));
     let reqH = Math.max(240, Math.round(disp.bounds.height * sf));
@@ -1281,12 +1292,17 @@ ipcMain.handle('exilelens:capture-roi-native', async (_evt, norm, displayId, opt
     const cw = Math.max(16, Math.min(sz.width - cx, Math.round(nw * sz.width)));
     const ch = Math.max(16, Math.min(sz.height - cy, Math.round(nh * sz.height)));
 
+    // Zero-PNG raw BGRA bitmap transfer (~1 ms vs ~180 ms PNG encode + decode!)
     const cropped = thumb.crop({ x: cx, y: cy, width: cw, height: ch });
+    const cSz = cropped.getSize();
+    const bgra = cropped.toBitmap();
     return {
       ok: true,
-      dataUrl: cropped.toDataURL(),
-      width: cw,
-      height: ch,
+      bgra,
+      width: cSz.width || cw,
+      height: cSz.height || ch,
+      format: 'bgra',
+      captureEpoch,
       displayId: disp.id,
       hidControl,
     };
@@ -1339,28 +1355,50 @@ ipcMain.handle('exilelens:capture-watch-thumb', async (_evt, norm, displayId) =>
   }
 });
 
-ipcMain.handle('exilelens:report-stash-visibility', (_evt, isOpen) => {
+ipcMain.handle('exilelens:report-stash-visibility', (_evt, isOpen, opts) => {
   const next = Boolean(isOpen);
+  const restoreCachedTab = Boolean(opts && opts.restoreCachedTab);
   if (stashOpen !== next) {
     stashOpen = next;
     if (!next) {
+      overlayEpoch++;
+      liveOverlayItems = [];
       overlayCaptureMuted = false;
       summaryDismissedForSession = false;
-      summaryManualOverride = false;
+      if (config?.summaryAutoShow) {
+        summaryManualOverride = false;
+      }
       if (overlayWin && !overlayWin.isDestroyed()) {
         overlayWin.webContents.send('exilelens:instant-hide');
       }
     } else {
-      summaryManualOverride = false;
+      overlayCaptureMuted = false;
+      // Never flash ghost numbers from a previous tab when opening a different tab!
+      liveOverlayItems =
+        restoreCachedTab && Array.isArray(lastVerifiedLiveItems) && lastVerifiedLiveItems.length > 0
+          ? lastVerifiedLiveItems
+          : [];
+      if (liveOverlayItems.length === 0 && overlayWin && !overlayWin.isDestroyed()) {
+        overlayWin.webContents.send('exilelens:instant-hide');
+      }
     }
     syncOverlayWindowVisibility();
-    broadcastState({ includeOverlay: next, includeScanner: false });
+    broadcastState({ includeOverlay: true, includeScanner: true });
+  } else if (!next && liveOverlayItems.length > 0) {
+    overlayEpoch++;
+    liveOverlayItems = [];
+    if (overlayWin && !overlayWin.isDestroyed()) {
+      overlayWin.webContents.send('exilelens:instant-hide');
+    }
+    broadcastState({ includeOverlay: true, includeScanner: true });
   }
-  return stashOpen;
+  return { stashOpen, overlayEpoch };
 });
 
 ipcMain.on('exilelens:instant-hide-overlay', () => {
+  overlayEpoch++;
   overlayCaptureMuted = true;
+  liveOverlayItems = [];
   if (overlayWin && !overlayWin.isDestroyed()) {
     overlayWin.webContents.send('exilelens:instant-hide');
   }
@@ -1402,7 +1440,9 @@ ipcMain.handle('exilelens:set-display', (_evt, displayId) => {
     width: Math.round(nw * disp.bounds.width),
     height: Math.round(nh * disp.bounds.height),
   };
+  overlayEpoch++;
   liveOverlayItems = [];
+  lastVerifiedLiveItems = [];
   writeJsonSafe(paths.config, config);
   syncOverlayWindowBounds();
   syncSummaryWindowBounds();
@@ -1436,7 +1476,9 @@ ipcMain.handle('exilelens:save-roi', (_evt, rect) => {
       displayWidth: disp.bounds.width,
       displayHeight: disp.bounds.height,
     };
+    overlayEpoch++;
     liveOverlayItems = [];
+    lastVerifiedLiveItems = [];
     writeJsonSafe(paths.config, config);
     syncOverlayWindowBounds();
     if (scannerWin && !scannerWin.isDestroyed()) {
@@ -1468,7 +1510,16 @@ ipcMain.handle('exilelens:close-summary', () => {
   summaryManualOverride = false;
   if (stashOpen) summaryDismissedForSession = true;
   if (summaryWin && !summaryWin.isDestroyed()) summaryWin.hide();
+  broadcastState({ includeOverlay: false, includeScanner: false });
   return true;
+});
+
+ipcMain.handle('exilelens:toggle-summary-autoshow', (_evt, enabled) => {
+  config.summaryAutoShow = Boolean(enabled);
+  writeJsonSafe(paths.config, config);
+  syncSummaryWindowVisibility();
+  broadcastState({ includeOverlay: false, includeScanner: false });
+  return config.summaryAutoShow;
 });
 
 ipcMain.handle('exilelens:select-tab', (_evt, tabId, subTabKey) => {
@@ -1632,6 +1683,20 @@ ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
   overlayCaptureMuted = false;
   clearScanWatchdog();
 
+  // Discard stale in-flight scans if the user switched tabs or closed the stash mid-scan!
+  const isStaleEpoch =
+    Number.isInteger(result?.scanEpoch) && result.scanEpoch !== overlayEpoch;
+  const isClosedAbort =
+    !result?.forceShowOverlay && !stashOpen && result?.watchMode !== 'file-test';
+  if (isStaleEpoch || isClosedAbort) {
+    liveOverlayItems = [];
+    if (overlayWin && !overlayWin.isDestroyed()) {
+      overlayWin.webContents.send('exilelens:instant-hide');
+    }
+    broadcastState({ includeOverlay: true, includeScanner: false });
+    return false;
+  }
+
   if (result && typeof result === 'object') {
     const previewUrl =
       typeof result.capturePreviewDataUrl === 'string' &&
@@ -1660,8 +1725,9 @@ ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
 
   const items = Array.isArray(result.items) ? result.items : [];
   if (items.length === 0) {
-    // Always clear live overlay so stale tags never float over an empty tab
+    // Always clear live overlay so stale ghost tags never float over an empty tab
     liveOverlayItems = [];
+    lastVerifiedLiveItems = [];
     lastError = null;
     const divRate = Math.max(1, Number(priceCache?.divineToChaos) || 1);
     let clearedGridLabel = null;
@@ -1730,7 +1796,10 @@ ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
   rollUpTabTotals(tab, divRate);
 
   activeTabId = tabId;
-  liveOverlayItems = items;
+  if (result.watchMode !== 'file-test') {
+    liveOverlayItems = items;
+    lastVerifiedLiveItems = items;
+  }
   if (result.forceShowOverlay) {
     stashOpen = true;
     syncOverlayWindowVisibility();
@@ -1769,7 +1838,11 @@ ipcMain.handle('exilelens:clear-tab', (_evt, tabId, subTabKey) => {
     tabsCache[tabId].lastScannedAt = null;
     rollUpTabTotals(tabsCache[tabId], divRate);
   }
-  if (activeTabId === tabId) liveOverlayItems = [];
+  if (activeTabId === tabId) {
+    overlayEpoch++;
+    liveOverlayItems = [];
+    lastVerifiedLiveItems = [];
+  }
   persistTabsCache();
   broadcastState({ includeOverlay: true, includeScanner: false });
   return true;
@@ -1777,7 +1850,9 @@ ipcMain.handle('exilelens:clear-tab', (_evt, tabId, subTabKey) => {
 
 ipcMain.handle('exilelens:clear-all-tabs', () => {
   tabsCache = createEmptyTabs();
+  overlayEpoch++;
   liveOverlayItems = [];
+  lastVerifiedLiveItems = [];
   lastError = null;
   lastScanStatus = 'Alle gespeicherten Tabs & Summary zurückgesetzt.';
   persistTabsCache();

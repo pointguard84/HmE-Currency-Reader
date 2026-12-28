@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('exileLensDesktop', {
   setHotkey: (accelerator) => ipcRenderer.invoke('exilelens:set-hotkey', accelerator),
   toggleSummary: () => ipcRenderer.invoke('exilelens:toggle-summary'),
   closeSummary: () => ipcRenderer.invoke('exilelens:close-summary'),
+  toggleSummaryAutoShow: (enabled) => ipcRenderer.invoke('exilelens:toggle-summary-autoshow', enabled),
   selectTab: (tabId, subTabKey) => ipcRenderer.invoke('exilelens:select-tab', tabId, subTabKey),
   toggleAutoScan: (enabled) => ipcRenderer.invoke('exilelens:toggle-autoscan', enabled),
   refreshPrices: () => ipcRenderer.invoke('exilelens:refresh-prices'),
@@ -20,7 +21,7 @@ contextBridge.exposeInMainWorld('exileLensDesktop', {
   captureRoiNative: (norm, displayId, options) =>
     ipcRenderer.invoke('exilelens:capture-roi-native', norm, displayId, options),
   captureWatchThumb: (norm, displayId) => ipcRenderer.invoke('exilelens:capture-watch-thumb', norm, displayId),
-  reportStashVisibility: (isOpen) => ipcRenderer.invoke('exilelens:report-stash-visibility', isOpen),
+  reportStashVisibility: (isOpen, opts) => ipcRenderer.invoke('exilelens:report-stash-visibility', isOpen, opts),
   setOverlayCaptureMute: (muted) => ipcRenderer.invoke('exilelens:set-overlay-capture-mute', muted),
   instantHideOverlay: () => ipcRenderer.send('exilelens:instant-hide-overlay'),
   fetchIconDataUrl: (url) => ipcRenderer.invoke('exilelens:fetch-icon-dataurl', url),

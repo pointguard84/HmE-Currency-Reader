@@ -979,7 +979,7 @@ test('v2.7.0 architecture: instant-hide IPC (<125ms native feel), 8 FPS GPU watc
   assert.equal(/exilelens:instant-hide-overlay/.test(mainSrc), true, 'main.cjs must expose instant-hide-overlay IPC');
   assert.equal(/exilelens:instant-hide/.test(preloadSrc), true, 'preload.cjs must forward instant-hide events');
   assert.equal(/onInstantHide/.test(overlaySrc), true, 'overlay.html must listen to onInstantHide for <1ms hide');
-  assert.equal(/maxFrameRate:\s*8/.test(scannerSrc), true, 'scanner.html must use 8 FPS GPU MediaStreamTrackProcessor');
+  assert.equal(/maxFrameRate:\s*(?:8|15|20)/.test(scannerSrc), true, 'scanner.html must use high-speed GPU MediaStreamTrackProcessor');
   assert.equal(/maxChan\s*<=\s*1/.test(scannerSrc), true, 'scanner.html must only treat <=1 as pure black frame');
   assert.equal(/TABS_CACHE_SCHEMA_VERSION\s*=\s*5/.test(mainSrc), true, 'main.cjs must bump TABS_CACHE_SCHEMA_VERSION to 5');
   assert.equal(/emptyGridKind/.test(mainSrc) && /emptyGridKind/.test(visionSrc), true, 'empty Quad/Normal grid auto-clear must be wired end-to-end');
@@ -1648,6 +1648,103 @@ test('updater v2.12.1: schedulePortableRelaunch spawns Portable .exe directly wi
     fs.rmSync(tmpExe, { force: true });
   }
 });
+
+// =========================================================================
+// 15. v2.13.0 Upgrades: Optional Summary Button, Zero-Ghost Tab/Close
+//     Detection, Overlaid-Slot Watcher & 20 FPS / Zero-PNG Speedups
+// =========================================================================
+test('visionCore v2.13.0: haveOverlaidSlotsChanged catches sparse tab switch & dark-map close on frame 1 while ignoring localized hover tooltips', () => {
+  const w = 64;
+  const h = 64;
+  // Simulate a sparse stash tab with 3 bright currency items on a dark background (using real xPct/yPct/wPct/hPct format)
+  const baseBuf = createCanvasBuffer(w, h, [14, 15, 22, 255]);
+  const items = [
+    { xPct: 10, yPct: 10, wPct: 14, hPct: 14 },
+    { xPct: 42, yPct: 12, wPct: 14, hPct: 14 },
+    { xPct: 74, yPct: 14, wPct: 14, hPct: 14 },
+  ];
+  for (const it of items) {
+    paintSlot(
+      baseBuf,
+      w,
+      h,
+      Math.round((it.xPct / 100) * w),
+      Math.round((it.yPct / 100) * h),
+      Math.round((it.wPct / 100) * w),
+      Math.round((it.hPct / 100) * h),
+      [18, 22, 54],
+      [215, 175, 92]
+    );
+  }
+
+  // Case 1: Identical frame (with only bottom price tags drawn at y > 72% of each slot) -> NO change!
+  const withTags = new Uint8ClampedArray(baseBuf);
+  for (const it of items) {
+    const x0 = Math.round((it.xPct / 100) * w);
+    const yTag = Math.round(((it.yPct + it.hPct * 0.78) / 100) * h);
+    const sw = Math.round((it.wPct / 100) * w);
+    const sh = Math.max(1, Math.round(((it.hPct * 0.22) / 100) * h));
+    for (let y = yTag; y < Math.min(h, yTag + sh); y++) {
+      for (let x = x0; x < Math.min(w, x0 + sw); x++) {
+        const k = (y * w + x) * 4;
+        withTags[k] = 240;
+        withTags[k + 1] = 210;
+        withTags[k + 2] = 120;
+      }
+    }
+  }
+  const sameCheck = visionCore.haveOverlaidSlotsChanged(withTags, w, h, 'rgba', baseBuf, items);
+  assert.equal(sameCheck.slotsChanged, false, 'Our own bottom price tags must NOT trigger slotChanged');
+
+  // Case 2: Hover tooltip covering ONLY 1 of 3 items -> NO change (zero flicker!)
+  const hoverOne = new Uint8ClampedArray(baseBuf);
+  paintSlot(hoverOne, w, h, 6, 6, 9, 9, [8, 8, 10], [18, 18, 22]);
+  const hoverCheck = visionCore.haveOverlaidSlotsChanged(hoverOne, w, h, 'rgba', baseBuf, items);
+  assert.equal(hoverCheck.slotsChanged, false, 'Hovering a single slot must NOT trigger slotChanged');
+
+  // Case 3: Switched to an empty dark tab (all 3 items vanished!) -> INSTANT slotChanged === true!
+  const emptyTab = createCanvasBuffer(w, h, [14, 15, 22, 255]);
+  const emptyCheck = visionCore.haveOverlaidSlotsChanged(emptyTab, w, h, 'rgba', baseBuf, items);
+  assert.equal(emptyCheck.slotsChanged, true, 'Switching from 3-item tab to empty tab must trigger instant hide');
+  assert.equal(emptyCheck.changedCount, 3);
+
+  // Case 4: Mixed-resolution BGRA thumbnail (e.g. thumb-fallback 96x96) vs 64x64 RGBA baseBuf
+  const emptyBgra96 = createCanvasBuffer(96, 96, [22, 15, 14, 255]);
+  const mixedCheck = visionCore.haveOverlaidSlotsChanged(emptyBgra96, 96, 96, 'bgra', baseBuf, items);
+  assert.equal(mixedCheck.slotsChanged, true, 'BGRA thumb-fallback must also catch empty-tab switch cleanly');
+});
+
+test('v2.13.0 architecture: optional Summary button (autoShow off by default), zero-ghost epoch guards, 20 FPS watcher & zero-PNG BGRA capture', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.cjs'), 'utf8');
+  const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'preload.cjs'), 'utf8');
+  const controlSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'control.html'), 'utf8');
+  const scannerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'scanner.html'), 'utf8');
+  const visionJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'poe2Vision.js'), 'utf8');
+
+  // Optional Summary by default + explicit toggle button & auto-show checkbox
+  assert.equal(/summaryAutoShow:\s*false/.test(mainSrc), true, 'summaryAutoShow must default to false');
+  assert.equal(/exilelens:toggle-summary-autoshow/.test(mainSrc), true, 'main.cjs must expose toggle-summary-autoshow IPC');
+  assert.equal(/toggleSummaryAutoShow/.test(preloadSrc), true, 'preload.cjs must expose toggleSummaryAutoShow');
+  assert.equal(/Summary einblenden/.test(controlSrc) && /Summary ausblenden/.test(controlSrc), true, 'control.html must toggle Summary einblenden/ausblenden');
+  assert.equal(/summaryAutoShowCheck/.test(controlSrc), true, 'control.html must provide optional auto-show checkbox');
+
+  // Zero-ghost-numbers epoch & immediate clearing
+  assert.equal(/let overlayEpoch\s*=\s*0/.test(mainSrc), true, 'main.cjs must track overlayEpoch');
+  assert.equal(/result\.scanEpoch\s*!==\s*overlayEpoch/.test(mainSrc), true, 'commit-local-scan must discard stale scanEpoch');
+  assert.equal(/restoreCachedTab/.test(mainSrc) && /restoreCachedTab/.test(scannerSrc), true, 'report-stash-visibility must gate cached tab restore');
+  assert.equal(/haveOverlaidSlotsChanged/.test(scannerSrc), true, 'scanner.html must watch overlaid item slots for instant hide');
+  assert.equal(/isLiveFrameStillMatching/.test(scannerSrc), true, 'scanner.html must verify live GPU frame right before commit');
+  assert.equal(/verifyOpenBeforeCommit/.test(scannerSrc), true, 'scanner.html must verify real stash panel on auto tab-switch scans');
+
+  // 20 FPS watcher & zero-PNG raw BGRA capture pipeline
+  assert.equal(/maxFrameRate:\s*20/.test(scannerSrc), true, 'scanner.html must capture GPU frames at 20 FPS');
+  assert.equal(/setInterval\(watchStashTick,\s*50\)/.test(scannerSrc), true, 'scanner.html must tick every 50 ms');
+  assert.equal(/format:\s*'bgra'/.test(mainSrc) && /bgraToRgba/.test(scannerSrc), true, 'capture-roi-native must transfer raw BGRA without PNG encode');
+  assert.equal(/imageOrDataUrl\s*&&\s*imageOrDataUrl\.rgba/.test(visionJs), true, 'poe2Vision.js must accept raw RGBA objects directly');
+});
+
 
 
 

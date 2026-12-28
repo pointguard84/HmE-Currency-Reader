@@ -88,6 +88,14 @@
       button.primary:hover {
         background: linear-gradient(180deg, #e5bc62 0%, #c89838 100%);
       }
+      button.toggle-active {
+        border-color: #c89b3c;
+        background: rgba(200, 155, 60, 0.18);
+        color: #f3dfb0;
+      }
+      button.toggle-active:hover {
+        background: rgba(200, 155, 60, 0.28);
+      }
       button.danger {
         color: #d98282;
         border-color: #46262a;
@@ -468,7 +476,7 @@
           <button class="primary" id="roiBtn">ROI wählen</button>
           <button id="scanBtn">Scannen</button>
           <button id="fileScanBtn">Test-Scan</button>
-          <button id="summaryBtn">Summary ≥ 1 div (F9)</button>
+          <button id="summaryBtn">Summary einblenden (F9)</button>
           <button id="refreshBtn">Preise syncen</button>
         </div>
       </header>
@@ -497,8 +505,8 @@
       </section>
 
       <div class="status-line" id="statusBar">
-        <span id="statusText">Standby — Overlay &amp; Top 15 Summary erscheinen automatisch bei geöffnetem Stash.</span>
-        <span class="mono" id="versionTag">v2.12.1 · 100% Lokal</span>
+        <span id="statusText">Standby — Overlay erscheint automatisch beim Öffnen des Stash (Summary per Button oder F9).</span>
+        <span class="mono" id="versionTag">v2.13.0 · 100% Lokal</span>
       </div>
 
       <section class="workspace">
@@ -532,12 +540,18 @@
           <div class="panel-row">
             <div>
               <div style="font-size:12.5px;font-weight:600;color:#efe9dc;">Top 15 Summary-Hotkey</div>
-              <div class="mono" style="margin-top:2px;">Erscheint automatisch mittig bei Stash (ziehbar, gespeichert)</div>
+              <div class="mono" style="margin-top:2px;">Optional per Button oben oder Hotkey ein-/ausblendbar (ziehbar)</div>
             </div>
             <div class="actions">
               <span class="hotkey-box" id="hotkeyDisplay">F9</span>
               <button id="recordHotkeyBtn">Taste belegen</button>
             </div>
+          </div>
+          <div class="panel-row">
+            <label class="check-label">
+              <input type="checkbox" id="summaryAutoShowCheck" />
+              <span>Summary automatisch beim Öffnen des Stash einblenden</span>
+            </label>
           </div>
           <div class="panel-row">
             <label for="displaySelect" style="font-size:12px;font-weight:600;color:#efe9dc;">
@@ -623,6 +637,11 @@
         document.getElementById('scanBtn').onclick = () => api.triggerScan();
         document.getElementById('fileScanBtn').onclick = () => api.scanScreenshotFile();
         document.getElementById('summaryBtn').onclick = () => api.toggleSummary();
+        document.getElementById('summaryAutoShowCheck').onchange = (e) => {
+          if (typeof api.toggleSummaryAutoShow === 'function') {
+            api.toggleSummaryAutoShow(e.target.checked);
+          }
+        };
         document.getElementById('refreshBtn').onclick = () => api.refreshPrices();
         document.getElementById('autoScanCheck').onchange = (e) => api.toggleAutoScan(e.target.checked);
         document.getElementById('clearTabBtn').onclick = () => {
@@ -715,7 +734,7 @@
           `Liga: ${p.league || 'Lädt...'} · ${catCount} Kategorien aktiv · Preise in Divine · Stündlicher Sync` +
           (p.offlineFallback ? ' · Offline-Cache aktiv' : '');
         document.getElementById('versionTag').textContent =
-          `v${state.appVersion || '2.12.1'} · 100% Lokal`;
+          `v${state.appVersion || '2.13.0'} · 100% Lokal`;
 
         document.getElementById('kpiTotalDiv').textContent = fmtDiv(sum.grandTotalDivine || 0);
         document.getElementById('kpiTotalTabs').textContent =
@@ -734,16 +753,23 @@
           ? `X ${r.x} · Y ${r.y} · Scanne...`
           : state.stashOpen
             ? `X ${r.x} · Y ${r.y} · Stash aktiv (Overlay sichtbar)`
-            : `X ${r.x} · Y ${r.y} · Standby (Stash zu · 1 Hz Check)`;
+            : `X ${r.x} · Y ${r.y} · Standby (Stash zu · 20 Hz Ready)`;
 
         const statusBar = document.getElementById('statusBar');
         statusBar.className = 'status-line' + (state.lastError ? ' error' : '');
         document.getElementById('statusText').textContent =
           state.lastError || state.lastScanStatus || 'Bereit.';
 
-        document.getElementById('hotkeyDisplay').textContent = state.config?.hotkey || 'F9';
-        document.getElementById('summaryBtn').textContent =
-          `Summary ≥ 1 div (${state.config?.hotkey || 'F9'})`;
+        const hk = state.config?.hotkey || 'F9';
+        document.getElementById('hotkeyDisplay').textContent = hk;
+        const summaryBtn = document.getElementById('summaryBtn');
+        const isSummaryVisible = Boolean(state.summaryVisible);
+        summaryBtn.textContent = isSummaryVisible
+          ? `Summary ausblenden (${hk})`
+          : `Summary einblenden (${hk})`;
+        summaryBtn.classList.toggle('toggle-active', isSummaryVisible);
+        const autoShowCheck = document.getElementById('summaryAutoShowCheck');
+        if (autoShowCheck) autoShowCheck.checked = Boolean(state.config?.summaryAutoShow);
         document.getElementById('autoScanCheck').checked = Boolean(state.config?.autoScanOnChange);
 
         // Populate Spiel-Monitor selector

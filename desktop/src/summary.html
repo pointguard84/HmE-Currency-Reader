@@ -326,8 +326,9 @@
         const hotkey = state.config?.hotkey || 'F9';
         const pos = state.config?.summaryPosition;
 
+        const modeLabel = state.config?.summaryAutoShow ? 'Auto bei Stash' : 'Optional per Button';
         document.getElementById('meta').textContent =
-          `${league} · Ziehbar · Auto bei Stash · Hotkey ${hotkey}`;
+          `${league} · Ziehbar · ${modeLabel} · Hotkey ${hotkey}`;
         document.getElementById('posInfo').textContent =
           pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)
             ? `Pos ${Math.round(pos.x)}, ${Math.round(pos.y)} · Gespeichert`
