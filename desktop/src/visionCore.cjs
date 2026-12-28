@@ -2672,6 +2672,240 @@
     return sum;
   }
 
+  /**
+   * PoE2 item categories that NEVER stack in a stash grid slot (never carry top-left stack digits >= 2).
+   * Disqualifying these whenever a slot visibly has stack digits >= 2 structurally prevents
+   * non-stackable Gems/Jewels/Flasks/Charms/Tablets (such as Lineage Support Gems like
+   * "Xibaqua's Rending" or "Doedre's Undoing") from ever matching stacked shards or currency.
+   */
+  const NON_STACKABLE_CATEGORIES = new Set([
+    'LineageSupportGems',
+    'UncutGems',
+    'UniqueFlasks',
+    'UniqueCharms',
+    'UniqueJewels',
+    'UniqueTablets',
+    'PrecursorTablets',
+  ]);
+
+  function isCategoryCompatibleWithStackCount(category, quantity, hasDigits) {
+    if (!category || !hasDigits || !(Number(quantity) >= 2)) return true;
+    return !NON_STACKABLE_CATEGORIES.has(String(category));
+  }
+
+  /**
+   * Computes a brightness-invariant foreground color signature from RGBA bytes at `offsets`
+   * (with optional pixel byte shift `shiftBytes`):
+   * - `meanRgb`: [r, g, b]
+   * - `chromaNorm`: [r/lum, g/lum, b/lum] (invariant to HDR brightness/gamma scaling)
+   * - `chromaVec`: [r-g, g-b, r-b] and `sat`: ||chromaVec||
+   */
+  function computeForegroundColorSignature(rgba, offsets, shiftBytes = 0) {
+    if (!rgba || !offsets || offsets.length === 0) {
+      return {
+        meanRgb: [0, 0, 0],
+        chromaNorm: [1, 1, 1],
+        chromaVec: [0, 0, 0],
+        sat: 0,
+      };
+    }
+    const len = rgba.length;
+    let rSum = 0;
+    let gSum = 0;
+    let bSum = 0;
+    let cnt = 0;
+    for (let i = 0; i < offsets.length; i++) {
+      const k = offsets[i] + shiftBytes;
+      if (k < 0 || k + 2 >= len) continue;
+      rSum += rgba[k];
+      gSum += rgba[k + 1];
+      bSum += rgba[k + 2];
+      cnt++;
+    }
+    const n = Math.max(1, cnt);
+    const r = rSum / n;
+    const g = gSum / n;
+    const b = bSum / n;
+    const lum = Math.max(12, (r + g + b) / 3);
+    const c1 = r - g;
+    const c2 = g - b;
+    const c3 = r - b;
+    const sat = Math.sqrt(c1 * c1 + c2 * c2 + c3 * c3);
+    return {
+      meanRgb: [r, g, b],
+      chromaNorm: [r / lum, g / lum, b / lum],
+      chromaVec: [c1, c2, c3],
+      sat,
+    };
+  }
+
+  /**
+   * Evaluates chromaticity distance & hue agreement between a slot's foreground color signature
+   * and a template's precomputed foreground color signature.
+   * Brightness-invariant (handles Windows HDR dimming/brightening) while strictly rejecting
+   * wrong-colored false matches (e.g., red league shard vs blue/grey/gold icons).
+   */
+  function evaluateColorCompatibility(slotColor, tplColor, opts = {}) {
+    if (!slotColor || !tplColor || !slotColor.chromaNorm || !tplColor.chromaNorm) {
+      return { compatible: true, chromaDist: 0, hueCos: 1 };
+    }
+    const sc = slotColor.chromaNorm;
+    const tc = tplColor.chromaNorm;
+    const dr = sc[0] - tc[0];
+    const dg = sc[1] - tc[1];
+    const db = sc[2] - tc[2];
+    const chromaDist = Math.sqrt(dr * dr + dg * dg + db * db);
+
+    let hueCos = 1;
+    const sSat = Number(slotColor.sat) || 0;
+    const tSat = Number(tplColor.sat) || 0;
+    if (sSat >= 18 && tSat >= 18 && slotColor.chromaVec && tplColor.chromaVec) {
+      const sv = slotColor.chromaVec;
+      const tv = tplColor.chromaVec;
+      hueCos = (sv[0] * tv[0] + sv[1] * tv[1] + sv[2] * tv[2]) / (sSat * tSat);
+    }
+
+    const isRelaxedColorPass =
+      opts.detectionPass === '2A-relaxed-tint' || opts.detectionPass === '2B-bright-fallback';
+    const isStrongStructural =
+      (Number(opts.rawScore) || 0) >= 0.76 && (Number(opts.gradScore) || 0) >= 0.54;
+    const maxChromaDist = isRelaxedColorPass
+      ? 0.25
+      : isStrongStructural
+        ? 0.195
+        : opts.matchesConsensusTab
+          ? 0.172
+          : 0.165;
+    const minHueCos = isRelaxedColorPass ? 0.65 : opts.matchesConsensusTab ? 0.82 : 0.85;
+    const requireHueCheck = sSat >= 24 && tSat >= 24;
+
+    const compatible = chromaDist <= maxChromaDist && (!requireHueCheck || hueCos >= minHueCos);
+    return {
+      compatible,
+      chromaDist: Number(chromaDist.toFixed(4)),
+      hueCos: Number(hueCos.toFixed(4)),
+    };
+  }
+
+  /**
+   * Builds a unit-normalized 2D spatial luminance-gradient vector [gx, gy, ...] over `maskCoords`
+   * (with optional pixel shift `dx, dy`). Captures fine internal artwork contours/edges that
+   * separate true PoE2 icons from similarly-colored radial glows/blobs (e.g., Origin Spark).
+   * Color-temperature and brightness invariant.
+   */
+  function buildNormalizedGradientVector(rgba, width, height, maskCoords, dx = 0, dy = 0) {
+    const n = maskCoords ? maskCoords.length : 0;
+    const vec = new Float32Array(n * 2);
+    if (!rgba || n === 0 || width < 3 || height < 3) return vec;
+    let normSq = 0;
+    for (let i = 0; i < n; i++) {
+      const x = maskCoords[i][0] + dx;
+      const y = maskCoords[i][1] + dy;
+      if (x <= 0 || x >= width - 1 || y <= 0 || y >= height - 1) continue;
+      const kl = (y * width + (x - 1)) * 4;
+      const kr = (y * width + (x + 1)) * 4;
+      const ku = ((y - 1) * width + x) * 4;
+      const kd = ((y + 1) * width + x) * 4;
+      const ll = rgba[kl] * 0.299 + rgba[kl + 1] * 0.587 + rgba[kl + 2] * 0.114;
+      const lr = rgba[kr] * 0.299 + rgba[kr + 1] * 0.587 + rgba[kr + 2] * 0.114;
+      const lu = rgba[ku] * 0.299 + rgba[ku + 1] * 0.587 + rgba[ku + 2] * 0.114;
+      const ld = rgba[kd] * 0.299 + rgba[kd + 1] * 0.587 + rgba[kd + 2] * 0.114;
+      const gx = lr - ll;
+      const gy = ld - lu;
+      vec[i * 2] = gx;
+      vec[i * 2 + 1] = gy;
+      normSq += gx * gx + gy * gy;
+    }
+    const inv = normSq > 1e-6 ? 1 / Math.sqrt(normSq) : 0;
+    for (let i = 0; i < vec.length; i++) {
+      vec[i] *= inv;
+    }
+    return vec;
+  }
+
+  /**
+   * Multi-layer confidence gate deciding whether a top template candidate is a genuine PoE2 item
+   * or an unlisted/unknown/wrong item.
+   *
+   * Key invariants (sustainable false-positive elimination):
+   * 1. Rejects color/chromaticity mismatches (eliminates red shards -> blue/purple gems, etc.).
+   * 2. Rejects poor 2D spatial edge-gradient correlation (eliminates glowing radial blobs -> Origin Spark).
+   * 3. Requires independent minimums on BOTH `fgScore` AND `fullScore`.
+   * 4. Uses TRUE visual `rawMargin` (never consensus-inflated margin) so a Special Tab bonus
+   *    can only break close ties among real candidates and NEVER rescue low-score noise.
+   * 5. Applies stricter thresholds when a candidate does NOT match a verified Special Tab consensus
+   *    (e.g. generic bottom 2x7 Currency slots, Normal/Dump/Sale/Unique/Ring/Quad tabs).
+   */
+  function evaluateTemplateMatchConfidence(params) {
+    const fgScore = Number(params?.fgScore) || 0;
+    const fullScore = Number(params?.fullScore) || 0;
+    const gradScore = Number(params?.gradScore) || 0;
+    const rawScore = Number(params?.rawScore) || 0;
+    const rawMargin = Number.isFinite(params?.rawMargin) ? params.rawMargin : 1;
+    const chromaDist = Number.isFinite(params?.chromaDist) ? params.chromaDist : 0;
+    const colorCompatible = params?.colorCompatible !== false;
+    const isSmallQuad = Boolean(params?.isSmallQuad);
+    const isTall = Boolean(params?.isTall);
+    const matchesConsensusTab = Boolean(params?.matchesConsensusTab);
+    const sameTabRunnerUp = Boolean(params?.sameTabRunnerUp);
+    const detectionPass = params?.detectionPass || '1-indigo';
+
+    if (!colorCompatible) {
+      return { accepted: false, reason: 'color-mismatch' };
+    }
+
+    if (isTall) {
+      const ok =
+        fgScore >= 0.50 &&
+        fullScore >= 0.50 &&
+        gradScore >= 0.30 &&
+        (rawScore >= 0.65 || (rawScore >= 0.58 && rawMargin >= 0.065));
+      return { accepted: ok, reason: ok ? 'ok-tall' : 'low-tall-confidence' };
+    }
+
+    if (detectionPass === '2B-bright-fallback') {
+      const ok =
+        fgScore >= 0.58 &&
+        fullScore >= 0.58 &&
+        gradScore >= 0.42 &&
+        (rawScore >= 0.70 || (rawScore >= 0.64 && rawMargin >= 0.085));
+      return { accepted: ok, reason: ok ? 'ok-fallback' : 'low-fallback-confidence' };
+    }
+
+    if (isSmallQuad) {
+      const ok =
+        fgScore >= 0.54 &&
+        fullScore >= 0.52 &&
+        gradScore >= 0.28 &&
+        (rawScore >= 0.66 || (rawScore >= 0.59 && rawMargin >= 0.065 && gradScore >= 0.36));
+      return { accepted: ok, reason: ok ? 'ok-quad' : 'low-quad-confidence' };
+    }
+
+    if (matchesConsensusTab) {
+      // Verified Special Tab item (e.g. Currency orb in Currency Tab, Omen in Ritual Tab,
+      // Catalyst in Breach Tab, Essence in Essence Tab). Still demands color + edge-gradient agreement!
+      if (fgScore < 0.44 || fullScore < 0.46 || gradScore < 0.28) {
+        return { accepted: false, reason: 'low-consensus-component' };
+      }
+      const ok =
+        rawScore >= 0.60 ||
+        (rawScore >= 0.515 && (rawMargin >= 0.015 || sameTabRunnerUp) && gradScore >= 0.34) ||
+        (rawScore >= 0.47 && rawMargin >= 0.10 && gradScore >= 0.38);
+      return { accepted: ok, reason: ok ? 'ok-consensus' : 'low-consensus-score' };
+    }
+
+    // Foreign-tab or unconstrained slot (Currency bottom 2x7 slots, Normal 12x12, Sale/Dump/Ring/Unique tabs):
+    // Strict multi-signal verification prevents unlisted items from ever false-matching poe.ninja items!
+    if (fgScore < 0.52 || fullScore < 0.52 || gradScore < 0.36) {
+      return { accepted: false, reason: 'low-unconstrained-component' };
+    }
+    const ok =
+      (rawScore >= 0.68 && gradScore >= 0.40) ||
+      (rawScore >= 0.62 && rawMargin >= 0.08 && gradScore >= 0.42) ||
+      (rawScore >= 0.55 && rawMargin >= 0.15 && gradScore >= 0.38 && chromaDist <= 0.11);
+    return { accepted: ok, reason: ok ? 'ok-unconstrained' : 'low-unconstrained-score' };
+  }
+
   function classifyDetectedTab(matchedItems, detectionMeta, activeTabId = 'currency') {
     if (detectionMeta?.isQuadTab) {
       return {
@@ -2763,7 +2997,13 @@
     recognizeStackCountFromRgba,
     resolveTieredItemEntry,
     buildNormalizedRgbVector,
+    buildNormalizedGradientVector,
     dotProduct,
+    NON_STACKABLE_CATEGORIES,
+    isCategoryCompatibleWithStackCount,
+    computeForegroundColorSignature,
+    evaluateColorCompatibility,
+    evaluateTemplateMatchConfidence,
     classifyDetectedTab,
   };
 });

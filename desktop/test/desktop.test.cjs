@@ -981,7 +981,7 @@ test('v2.7.0 architecture: instant-hide IPC (<125ms native feel), 8 FPS GPU watc
   assert.equal(/onInstantHide/.test(overlaySrc), true, 'overlay.html must listen to onInstantHide for <1ms hide');
   assert.equal(/maxFrameRate:\s*(?:8|15|20)/.test(scannerSrc), true, 'scanner.html must use high-speed GPU MediaStreamTrackProcessor');
   assert.equal(/maxChan\s*<=\s*1/.test(scannerSrc), true, 'scanner.html must only treat <=1 as pure black frame');
-  assert.equal(/TABS_CACHE_SCHEMA_VERSION\s*=\s*5/.test(mainSrc), true, 'main.cjs must bump TABS_CACHE_SCHEMA_VERSION to 5');
+  assert.equal(/TABS_CACHE_SCHEMA_VERSION\s*=\s*(?:[5-9]|\d{2,})/.test(mainSrc), true, 'main.cjs must keep TABS_CACHE_SCHEMA_VERSION >= 5');
   assert.equal(/emptyGridKind/.test(mainSrc) && /emptyGridKind/.test(visionSrc), true, 'empty Quad/Normal grid auto-clear must be wired end-to-end');
 });
 
@@ -1791,6 +1791,206 @@ test('v2.13.1 regression: strict same-pipeline watcher baseline prevents prematu
   const jitterRes = visionCore.haveOverlaidSlotsChanged(jittered, w, h, 'rgba', baseBuf, items, 'rgba', w, h);
   assert.equal(jitterRes.slotsChanged, false, 'Minor YUV/shimmer jitter must NOT hide the overlay');
 });
+
+// =========================================================================
+// 16. v2.14.0 Upgrades: Sustainable Multi-Layer False-Positive Elimination
+//     (Fixes Xibaqua's Rending, Doedre's Undoing, Origin Spark & unlisted items)
+// =========================================================================
+test('visionCore v2.14.0: isCategoryCompatibleWithStackCount strictly blocks non-stackable categories on stacked slots (>= 2)', () => {
+  // Stacked slot (13x red shard in Currency Tab) must NEVER match LineageSupportGems (e.g. Xibaqua's Rending)
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('LineageSupportGems', 13, true), false);
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('LineageSupportGems', 2, true), false);
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('UniqueJewels', 4, true), false);
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('UniqueFlasks', 2, true), false);
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('UniqueCharms', 3, true), false);
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('UniqueTablets', 2, true), false);
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('PrecursorTablets', 5, true), false);
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('UncutGems', 2, true), false);
+
+  // Quantity 1 (or no digits) allows non-stackable items normally
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('LineageSupportGems', 1, false), true);
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('LineageSupportGems', 1, true), true);
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('UniqueFlasks', 1, false), true);
+
+  // Genuine stackable categories allow any stack count
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('Currency', 124, true), true);
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('Fragments', 87, true), true);
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('Breach', 515, true), true);
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('Essences', 20, true), true);
+  assert.equal(visionCore.isCategoryCompatibleWithStackCount('Delirium', 28, true), true);
+});
+
+test('visionCore v2.14.0: computeForegroundColorSignature & evaluateColorCompatibility reject wrong-colored false matches while staying HDR brightness-invariant', () => {
+  const mkPatch = (r, g, b) => {
+    const buf = new Uint8ClampedArray(16 * 4);
+    const offs = [];
+    for (let i = 0; i < 16; i++) {
+      const k = i * 4;
+      buf[k] = r;
+      buf[k + 1] = g;
+      buf[k + 2] = b;
+      buf[k + 3] = 255;
+      offs.push(k);
+    }
+    return visionCore.computeForegroundColorSignature(buf, offs, 0);
+  };
+
+  // True match with HDR brightness shift (0.65x darker Vaal Orb red vs template red) -> compatible!
+  const slotRedDark = mkPatch(92, 33, 23);
+  const tplRed = mkPatch(142, 50, 35);
+  const sameColor = visionCore.evaluateColorCompatibility(slotRedDark, tplRed, { matchesConsensusTab: true });
+  assert.equal(sameColor.compatible, true, 'Brightness-scaled same hue must remain compatible');
+  assert.ok(sameColor.chromaDist < 0.03);
+
+  // False match: Crimson red shard [74, 35, 35] vs blue-slate Xibaqua's Rending [55, 72, 96] -> REJECTED!
+  const redShard = mkPatch(74, 35, 35);
+  const blueGem = mkPatch(55, 72, 96);
+  const wrongColor = visionCore.evaluateColorCompatibility(redShard, blueGem, { matchesConsensusTab: false });
+  assert.equal(wrongColor.compatible, false, 'Red shard vs blue gem must be strictly rejected');
+  assert.ok(wrongColor.chromaDist > 0.35);
+
+  // False match: Green/red scroll [48, 18, 31] vs bright orange-red Essence [94, 41, 44] -> REJECTED!
+  const darkPurpleRed = mkPatch(48, 18, 31);
+  const brightOrange = mkPatch(110, 82, 42);
+  const mismatch2 = visionCore.evaluateColorCompatibility(darkPurpleRed, brightOrange, { matchesConsensusTab: false });
+  assert.equal(mismatch2.compatible, false, 'Purple-red vs orange-gold must be rejected');
+});
+
+test('visionCore v2.14.0: buildNormalizedGradientVector separates true icon edges from same-colored radial blobs (Origin Spark defense)', () => {
+  const S = 24;
+  const coords = [];
+  for (let y = 2; y < S - 2; y++) {
+    for (let x = 2; x < S - 2; x++) coords.push([x, y]);
+  }
+  const mkImg = (fn) => {
+    const buf = new Uint8ClampedArray(S * S * 4);
+    for (let y = 0; y < S; y++) {
+      for (let x = 0; x < S; x++) {
+        const [r, g, b] = fn(x, y);
+        const k = (y * S + x) * 4;
+        buf[k] = r;
+        buf[k + 1] = g;
+        buf[k + 2] = b;
+        buf[k + 3] = 255;
+      }
+    }
+    return buf;
+  };
+
+  // Golden radial spark (smooth radial falloff like Origin Spark)
+  const radialSpark = mkImg((x, y) => {
+    const d = Math.hypot(x - 11.5, y - 11.5);
+    const v = Math.max(15, Math.round(230 * Math.exp(-(d * d) / 28)));
+    return [v, Math.round(v * 0.72), Math.round(v * 0.25)];
+  });
+  // Golden checkerboard/ring item (same golden color, totally different sharp internal artwork!)
+  const ringArt = mkImg((x, y) => {
+    const d = Math.hypot(x - 11.5, y - 11.5);
+    const onRing = Math.abs(d - 6.5) <= 1.8 || (Math.abs(x - 11.5) < 1.5 && y < 7);
+    const v = onRing ? 225 : 22;
+    return [v, Math.round(v * 0.72), Math.round(v * 0.25)];
+  });
+
+  const gSpark = visionCore.buildNormalizedGradientVector(radialSpark, S, S, coords, 0, 0);
+  const gSparkSame = visionCore.buildNormalizedGradientVector(radialSpark, S, S, coords, 0, 0);
+  const gRing = visionCore.buildNormalizedGradientVector(ringArt, S, S, coords, 0, 0);
+
+  assert.ok(visionCore.dotProduct(gSpark, gSparkSame) > 0.99, 'Identical artwork must have ~1.0 gradient score');
+  assert.ok(
+    visionCore.dotProduct(gSpark, gRing) < 0.25,
+    'Same-colored ring vs radial spark must have low 2D edge-gradient correlation'
+  );
+});
+
+test('visionCore v2.14.0: evaluateTemplateMatchConfidence rejects false matches (Xibaqua, Doedre, Origin Spark blobs) while accepting genuine PoE2 items', () => {
+  // 1. False match: Xibaqua's Rending (color mismatch + mediocre score + low grad)
+  assert.equal(
+    visionCore.evaluateTemplateMatchConfidence({
+      fgScore: 0.591,
+      fullScore: 0.583,
+      gradScore: 0.364,
+      rawScore: 0.542,
+      rawMargin: 0.053,
+      chromaDist: 0.34,
+      colorCompatible: false,
+      matchesConsensusTab: false,
+    }).accepted,
+    false
+  );
+
+  // 2. False match: Same-colored golden ring falsely scoring 0.62 RGB against Origin Spark but low edge-gradient (0.28)
+  assert.equal(
+    visionCore.evaluateTemplateMatchConfidence({
+      fgScore: 0.61,
+      fullScore: 0.65,
+      gradScore: 0.28,
+      rawScore: 0.56,
+      rawMargin: 0.06,
+      chromaDist: 0.07,
+      colorCompatible: true,
+      matchesConsensusTab: false,
+    }).accepted,
+    false
+  );
+
+  // 3. False match: Unlisted bottom-row item at old leaky 0.58 / low margin 0.02
+  assert.equal(
+    visionCore.evaluateTemplateMatchConfidence({
+      fgScore: 0.58,
+      fullScore: 0.60,
+      gradScore: 0.31,
+      rawScore: 0.534,
+      rawMargin: 0.02,
+      chromaDist: 0.14,
+      colorCompatible: true,
+      matchesConsensusTab: false,
+    }).accepted,
+    false
+  );
+
+  // 4. Genuine item in Special Tab (Ritual Omen of Sinistral Annulment: high margin, crisp edges, exact color)
+  assert.equal(
+    visionCore.evaluateTemplateMatchConfidence({
+      fgScore: 0.474,
+      fullScore: 0.509,
+      gradScore: 0.47,
+      rawScore: 0.487,
+      rawMargin: 0.156,
+      chromaDist: 0.007,
+      colorCompatible: true,
+      matchesConsensusTab: true,
+    }).accepted,
+    true
+  );
+
+  // 5. Genuine foreign item in Normal/Dump Tab (Divine Orb: strong fg, full, grad, color)
+  assert.equal(
+    visionCore.evaluateTemplateMatchConfidence({
+      fgScore: 0.68,
+      fullScore: 0.76,
+      gradScore: 0.58,
+      rawScore: 0.69,
+      rawMargin: 0.22,
+      chromaDist: 0.037,
+      colorCompatible: true,
+      matchesConsensusTab: false,
+    }).accepted,
+    true
+  );
+
+  // Wiring guard: poe2Vision.js must call all v2.14.0 gates and cache schema version must be >= 6
+  const fs = require('fs');
+  const path = require('path');
+  const visionJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'poe2Vision.js'), 'utf8');
+  const mainJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.cjs'), 'utf8');
+  assert.equal(/vc\.buildNormalizedGradientVector/.test(visionJs), true);
+  assert.equal(/vc\.computeForegroundColorSignature/.test(visionJs), true);
+  assert.equal(/vc\.evaluateColorCompatibility/.test(visionJs), true);
+  assert.equal(/vc\.evaluateTemplateMatchConfidence/.test(visionJs), true);
+  assert.equal(/vc\.isCategoryCompatibleWithStackCount/.test(visionJs), true);
+  assert.equal(/TABS_CACHE_SCHEMA_VERSION\s*=\s*6/.test(mainJs), true);
+});
+
 
 
 

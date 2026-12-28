@@ -17,22 +17,32 @@ window.ExileLensVision = (() => {
 
   // Mask for standard square slots (excludes top-left stack digits & bottom-right Roman II/III)
   const SQ_MASK_STD = [];
+  const SQ_COORDS_STD = [];
   // Mask for small Quad Tab slots (stack digits cover a wider fraction of top-left corner)
   const SQ_MASK_QUAD = [];
+  const SQ_COORDS_QUAD = [];
   for (let y = 1; y < SQ_SIZE - 1; y++) {
     for (let x = 1; x < SQ_SIZE - 1; x++) {
       if (x >= 16 && y >= 16) continue; // Roman numeral II / III corner
       const k = (y * SQ_SIZE + x) * 4;
-      if (!(x < 15 && y < 9)) SQ_MASK_STD.push(k);
-      if (!(x < 17 && y < 10)) SQ_MASK_QUAD.push(k);
+      if (!(x < 15 && y < 9)) {
+        SQ_MASK_STD.push(k);
+        SQ_COORDS_STD.push([x, y]);
+      }
+      if (!(x < 17 && y < 10)) {
+        SQ_MASK_QUAD.push(k);
+        SQ_COORDS_QUAD.push([x, y]);
+      }
     }
   }
 
   // Mask for 1x2 tall Flask slots (no stack counts on flasks)
   const TALL_MASK = [];
+  const TALL_COORDS = [];
   for (let y = 1; y < TALL_H - 1; y++) {
     for (let x = 1; x < TALL_W - 1; x++) {
       TALL_MASK.push((y * TALL_W + x) * 4);
+      TALL_COORDS.push([x, y]);
     }
   }
 
@@ -141,7 +151,7 @@ window.ExileLensVision = (() => {
       byUrl.get(entry.iconUrl).push(entry);
     }
 
-    const key = `${priceCache?.league || ''}:${byUrl.size}`;
+    const key = `${priceCache?.league || ''}:${byUrl.size}:v214`;
     if (cachedKey === key && (cachedSquareTemplates.length > 0 || cachedTallTemplates.length > 0)) {
       return { square: cachedSquareTemplates, tall: cachedTallTemplates };
     }
@@ -180,6 +190,9 @@ window.ExileLensVision = (() => {
               const isTallIcon =
                 entries.some((e) => e.aspect === 'tall') ||
                 img.naturalHeight / Math.max(1, img.naturalWidth) >= 1.45;
+              const isStackable = entries.some((e) =>
+                vc.isCategoryCompatibleWithStackCount(e.category, 2, true)
+              );
 
               if (isTallIcon) {
                 const sc = Math.min(
@@ -209,9 +222,12 @@ window.ExileLensVision = (() => {
                   url: slice[j][0],
                   entries,
                   tabId: entries[0]?.tabId || 'flask',
+                  isStackable,
                   fgOffsets: new Int32Array(fgOffsets),
                   fgVec: vc.buildNormalizedRgbVector(compData, fgOffsets),
                   fullVec: vc.buildNormalizedRgbVector(compData, TALL_MASK),
+                  gradVec: vc.buildNormalizedGradientVector(compData, TALL_W, TALL_H, TALL_COORDS, 0, 0),
+                  colorSig: vc.computeForegroundColorSignature(compData, fgOffsets, 0),
                 });
               } else {
                 const sc = Math.min(
@@ -248,12 +264,17 @@ window.ExileLensVision = (() => {
                   url: slice[j][0],
                   entries,
                   tabId: entries[0]?.tabId || 'stash',
+                  isStackable,
                   fgStd: new Int32Array(fgStd),
                   fgVecStd: vc.buildNormalizedRgbVector(compData, fgStd),
                   fullVecStd: vc.buildNormalizedRgbVector(compData, SQ_MASK_STD),
+                  gradVecStd: vc.buildNormalizedGradientVector(compData, SQ_SIZE, SQ_SIZE, SQ_COORDS_STD, 0, 0),
+                  colorSigStd: vc.computeForegroundColorSignature(compData, fgStd, 0),
                   fgQuad: new Int32Array(effectiveQuad),
                   fgVecQuad: vc.buildNormalizedRgbVector(compData, effectiveQuad),
                   fullVecQuad: vc.buildNormalizedRgbVector(compData, SQ_MASK_QUAD),
+                  gradVecQuad: vc.buildNormalizedGradientVector(compData, SQ_SIZE, SQ_SIZE, SQ_COORDS_QUAD, 0, 0),
+                  colorSigQuad: vc.computeForegroundColorSignature(compData, effectiveQuad, 0),
                 });
               }
             } catch {
@@ -373,15 +394,28 @@ window.ExileLensVision = (() => {
     tallCanvas.height = TALL_H;
     const tallCtx = tallCanvas.getContext('2d', { willReadFrequently: true });
 
-    // +/- 1px byte offsets in SQ_SIZE RGBA buffer for fine alignment of thin icons
+    // +/- 1px shifts in SQ_SIZE RGBA buffer for fine alignment of thin icons & spatial gradients
     const SQ_ROW_BYTES = SQ_SIZE * 4;
-    const FINE_SHIFTS = [0, -4, 4, -SQ_ROW_BYTES, SQ_ROW_BYTES];
+    const FINE_SHIFT_SPECS = [
+      [0, 0, 0],
+      [-1, 0, -4],
+      [1, 0, 4],
+      [0, -1, -SQ_ROW_BYTES],
+      [0, 1, SQ_ROW_BYTES],
+    ];
+    const detectionPass = detection.detectionPass || '1-indigo';
 
     // Pass 1: Score every occupied slot against the ENTIRE unified poe.ninja catalog
     const slotCandidates = [];
     for (let i = 0; i < boxes.length; i++) {
       if (i > 0 && i % 4 === 0) await yieldToBrowser();
       const box = boxes[i];
+
+      // Read stack count BEFORE finalizing candidates so non-stackable categories
+      // (LineageSupportGems, UniqueJewels, UniqueFlasks, etc.) can NEVER match a stacked slot (>= 2)!
+      const recognized = vc.recognizeStackCountFromRgba(rgba, W, H, box);
+      const quantity = recognized.hasDigits && recognized.quantity >= 1 ? recognized.quantity : 1;
+      const isStackedSlot = Boolean(recognized.hasDigits && quantity >= 2);
 
       if (box.shape === 'tall' && templates.tall.length > 0) {
         const padX = Math.max(1, Math.round(box.w * 0.03));
@@ -400,15 +434,29 @@ window.ExileLensVision = (() => {
         );
         const sd = tallCtx.getImageData(0, 0, TALL_W, TALL_H).data;
         const slotFullVec = vc.buildNormalizedRgbVector(sd, TALL_MASK);
+        const slotGradVec = vc.buildNormalizedGradientVector(sd, TALL_W, TALL_H, TALL_COORDS, 0, 0);
         const scored = [];
         for (const tpl of templates.tall) {
+          if (isStackedSlot && !tpl.isStackable) continue;
           const fullScore = vc.dotProduct(slotFullVec, tpl.fullVec);
           if (fullScore < 0.14) continue;
           const fgScore = fgCosineSim(sd, tpl.fgOffsets, tpl.fgVec, 0);
-          scored.push({ tpl, score: 0.54 * fgScore + 0.46 * fullScore });
+          const gradScore = vc.dotProduct(slotGradVec, tpl.gradVec);
+          const score = 0.44 * fgScore + 0.36 * fullScore + 0.20 * gradScore;
+          if (score > 0.22) {
+            scored.push({
+              tpl,
+              score,
+              fgScore,
+              fullScore,
+              gradScore,
+              slotColorSig: vc.computeForegroundColorSignature(sd, tpl.fgOffsets, 0),
+              tplColorSig: tpl.colorSig,
+            });
+          }
         }
         scored.sort((a, b) => b.score - a.score);
-        slotCandidates.push({ box, top: scored.slice(0, 4) });
+        slotCandidates.push({ box, recognized, quantity, top: scored.slice(0, 4) });
       } else {
         // Sample tight (2%) and framed (7%) crops to handle both full-bleed Special slots & inset General/Stash slots
         const pads = box.isSmallQuad
@@ -416,6 +464,7 @@ window.ExileLensVision = (() => {
           : [Math.round(box.w * 0.02), Math.round(box.w * 0.07)];
         const useQuadMask = box.isSmallQuad;
         const mask = useQuadMask ? SQ_MASK_QUAD : SQ_MASK_STD;
+        const coords = useQuadMask ? SQ_COORDS_QUAD : SQ_COORDS_STD;
         const samples = [];
         for (const pad of pads) {
           sqCtx.clearRect(0, 0, SQ_SIZE, SQ_SIZE);
@@ -431,7 +480,12 @@ window.ExileLensVision = (() => {
             SQ_SIZE
           );
           const sd = sqCtx.getImageData(0, 0, SQ_SIZE, SQ_SIZE).data;
-          samples.push({ sd, fullVec: vc.buildNormalizedRgbVector(sd, mask) });
+          const gradVecs = useQuadMask
+            ? [vc.buildNormalizedGradientVector(sd, SQ_SIZE, SQ_SIZE, coords, 0, 0)]
+            : FINE_SHIFT_SPECS.map(([dx, dy]) =>
+                vc.buildNormalizedGradientVector(sd, SQ_SIZE, SQ_SIZE, coords, dx, dy)
+              );
+          samples.push({ sd, fullVec: vc.buildNormalizedRgbVector(sd, mask), gradVecs });
         }
 
         // Stage 1: Ultra-fast coarse full-vector filter over ALL templates (zero allocations!)
@@ -439,72 +493,111 @@ window.ExileLensVision = (() => {
         const sqTpls = templates.square;
         for (let t = 0; t < sqTpls.length; t++) {
           const tpl = sqTpls[t];
+          if (isStackedSlot && !tpl.isStackable) continue;
           const tplFull = useQuadMask ? tpl.fullVecQuad : tpl.fullVecStd;
           let maxFull = -2;
-          let bestS = 0;
           for (let sIdx = 0; sIdx < samples.length; sIdx++) {
             const fs = vc.dotProduct(samples[sIdx].fullVec, tplFull);
-            if (fs > maxFull) {
-              maxFull = fs;
-              bestS = sIdx;
-            }
+            if (fs > maxFull) maxFull = fs;
           }
           if (maxFull >= 0.14) {
-            shortlist.push({ tpl, maxFull, bestS });
+            shortlist.push({ tpl, maxFull });
           }
         }
 
-        // Keep top 20 coarse candidates for Stage 2 fine alignment
+        // Keep top 20 coarse candidates for Stage 2 fine alignment + spatial edge-gradient correlation
         shortlist.sort((a, b) => b.maxFull - a.maxFull);
         const finePool = shortlist.length > 20 ? shortlist.slice(0, 20) : shortlist;
 
-        // Stage 2: Exact zero-allocation foreground correlation + +/-1px translational alignment
+        // Stage 2: Exact zero-allocation foreground correlation + +/-1px translational & edge-gradient alignment
         const scored = [];
         for (let f = 0; f < finePool.length; f++) {
-          const item = finePool[f];
-          const tpl = item.tpl;
+          const tpl = finePool[f].tpl;
           const tplFgOffsets = useQuadMask ? tpl.fgQuad : tpl.fgStd;
           const tplFgVec = useQuadMask ? tpl.fgVecQuad : tpl.fgVecStd;
           const tplFull = useQuadMask ? tpl.fullVecQuad : tpl.fullVecStd;
+          const tplGrad = useQuadMask ? tpl.gradVecQuad : tpl.gradVecStd;
+          const tplColorSig = useQuadMask ? tpl.colorSigQuad : tpl.colorSigStd;
 
-          let bestComb = -2;
+          let bestCand = null;
           for (let sIdx = 0; sIdx < samples.length; sIdx++) {
             const sample = samples[sIdx];
             const fullScore = vc.dotProduct(sample.fullVec, tplFull);
             if (fullScore < 0.12) continue;
             let bestFg = fgCosineSim(sample.sd, tplFgOffsets, tplFgVec, 0);
+            let bestShiftBytes = 0;
             // Try +/-1px shifts on promising candidates to lock thin glowing icons (Omens, Runes, Fragments)
             if (bestFg >= 0.24 && !useQuadMask) {
-              for (let sh = 1; sh < FINE_SHIFTS.length; sh++) {
-                const sfg = fgCosineSim(sample.sd, tplFgOffsets, tplFgVec, FINE_SHIFTS[sh]);
-                if (sfg > bestFg) bestFg = sfg;
+              for (let sh = 1; sh < FINE_SHIFT_SPECS.length; sh++) {
+                const sb = FINE_SHIFT_SPECS[sh][2];
+                const sfg = fgCosineSim(sample.sd, tplFgOffsets, tplFgVec, sb);
+                if (sfg > bestFg) {
+                  bestFg = sfg;
+                  bestShiftBytes = sb;
+                }
               }
             }
-            const comb = 0.52 * bestFg + 0.48 * fullScore;
-            if (comb > bestComb) bestComb = comb;
+            let bestGrad = vc.dotProduct(sample.gradVecs[0], tplGrad);
+            if (!useQuadMask && sample.gradVecs.length > 1) {
+              for (let sh = 1; sh < sample.gradVecs.length; sh++) {
+                const gs = vc.dotProduct(sample.gradVecs[sh], tplGrad);
+                if (gs > bestGrad) bestGrad = gs;
+              }
+            }
+            const score = 0.42 * bestFg + 0.38 * fullScore + 0.20 * bestGrad;
+            if (!bestCand || score > bestCand.score) {
+              bestCand = {
+                tpl,
+                score,
+                fgScore: bestFg,
+                fullScore,
+                gradScore: bestGrad,
+                sampleSd: sample.sd,
+                tplFgOffsets,
+                bestShiftBytes,
+                tplColorSig,
+              };
+            }
           }
-          if (bestComb > 0.2) {
-            scored.push({ tpl, score: bestComb });
+          if (bestCand && bestCand.score > 0.22) {
+            scored.push(bestCand);
           }
         }
         scored.sort((a, b) => b.score - a.score);
-        slotCandidates.push({ box, top: scored.slice(0, 4) });
+        const top4 = scored.slice(0, 4).map((c) => ({
+          tpl: c.tpl,
+          score: c.score,
+          fgScore: c.fgScore,
+          fullScore: c.fullScore,
+          gradScore: c.gradScore,
+          slotColorSig: vc.computeForegroundColorSignature(c.sampleSd, c.tplFgOffsets, c.bestShiftBytes),
+          tplColorSig: c.tplColorSig,
+        }));
+        slotCandidates.push({ box, recognized, quantity, top: top4 });
       }
     }
 
-    // Determine dominant Special Tab from high-confidence slots (>= 0.64) ONLY for non-grid Special Tabs.
-    // This gives a gentle +0.045 tiebreaker to break near-ties (e.g. Ritual Omens) without EVER blocking
-    // foreign items placed in another stash tab (Normal, Quad, or Currency bottom 2x7 slots).
+    // Determine dominant Special Tab ONLY from color-verified, edge-verified high-confidence slots.
+    // This gives a gentle tiebreaker to break near-ties (e.g. Ritual Omens or Currency vs Runes)
+    // without EVER polluting consensus with false matches or blocking real foreign items.
     let consensusTabId = null;
     if (!detection.isGridStash && !detection.isQuadTab && slotCandidates.length >= 3) {
       const highVotes = new Map();
       let highTotal = 0;
       for (const sc of slotCandidates) {
         const c0 = sc.top[0];
-        if (c0 && c0.score >= 0.64) {
-          const tid = c0.tpl.tabId || 'stash';
-          highVotes.set(tid, (highVotes.get(tid) || 0) + 1);
-          highTotal++;
+        if (c0 && c0.score >= 0.64 && c0.gradScore >= 0.34) {
+          const colorCheck = vc.evaluateColorCompatibility(c0.slotColorSig, c0.tplColorSig, {
+            detectionPass,
+            rawScore: c0.score,
+            gradScore: c0.gradScore,
+            matchesConsensusTab: false,
+          });
+          if (colorCheck.compatible) {
+            const tid = c0.tpl.tabId || 'stash';
+            highVotes.set(tid, (highVotes.get(tid) || 0) + 1);
+            highTotal++;
+          }
         }
       }
       if (highTotal >= 3) {
@@ -521,45 +614,76 @@ window.ExileLensVision = (() => {
     const divRate = Math.max(1, Number(priceCache?.divineToChaos) || 1);
 
     for (let i = 0; i < slotCandidates.length; i++) {
-      const { box, top } = slotCandidates[i];
+      const { box, recognized, quantity, top } = slotCandidates[i];
       if (!top || top.length === 0) continue;
 
-      // Apply gentle tiebreaker ONLY among already-close top-4 candidates on Special Tabs
+      // Apply gentle consensus tiebreaker ONLY to pick between already-close candidates on a Special Tab.
+      // CRITICAL: rawMargin is ALWAYS computed from unboosted true visual scores so consensus can NEVER
+      // manufacture fake margin to rescue an unlisted/noise item!
       let ranked = top;
       if (consensusTabId && top.length > 1) {
         ranked = top
-          .map((c) => ({
-            ...c,
-            adjScore: c.score + (c.tpl.tabId === consensusTabId ? 0.045 : 0),
-          }))
+          .map((c) => {
+            const inTab = c.tpl.tabId === consensusTabId;
+            const colOk = vc.evaluateColorCompatibility(c.slotColorSig, c.tplColorSig, {
+              detectionPass,
+              rawScore: c.score,
+              gradScore: c.gradScore,
+              matchesConsensusTab: inTab,
+            }).compatible;
+            const bonus = inTab && colOk ? 0.04 : 0;
+            return { ...c, adjScore: c.score + bonus };
+          })
           .sort((a, b) => b.adjScore - a.adjScore);
       }
 
       const best = ranked[0];
-      const second = ranked[1] || null;
-      const bestScore = best.adjScore !== undefined ? best.adjScore : best.score;
-      const rawScore = best.score;
-      const secondScore = second ? (second.adjScore !== undefined ? second.adjScore : second.score) : -1;
-      const margin = secondScore > -1 ? bestScore - secondScore : 1;
-
-      let isConfidentMatch = false;
-      if (detection.detectionPass === '2B-bright-fallback') {
-        isConfidentMatch = rawScore >= 0.70 || (bestScore >= 0.64 && margin >= 0.08);
-      } else if (box.isSmallQuad) {
-        isConfidentMatch = rawScore >= 0.64 || (bestScore >= 0.54 && margin >= 0.055);
-      } else {
-        isConfidentMatch =
-          rawScore >= 0.63 ||
-          (bestScore >= 0.57 && margin >= 0.032) ||
-          (bestScore >= 0.48 && margin >= 0.065);
+      // True runner-up margin is computed against the highest-scoring OTHER candidate using raw scores
+      let secondRawScore = -1;
+      let secondCandidate = null;
+      for (let rIdx = 0; rIdx < top.length; rIdx++) {
+        if (top[rIdx].tpl === best.tpl) continue;
+        if (top[rIdx].score > secondRawScore) {
+          secondRawScore = top[rIdx].score;
+          secondCandidate = top[rIdx];
+        }
       }
-      if (!isConfidentMatch) continue;
+      const rawScore = best.score;
+      const rawMargin = secondRawScore > -1 ? rawScore - secondRawScore : 1;
+      const matchesConsensusTab = Boolean(consensusTabId && best.tpl.tabId === consensusTabId);
+      const sameTabRunnerUp = Boolean(
+        matchesConsensusTab && secondCandidate && secondCandidate.tpl.tabId === consensusTabId
+      );
+
+      const colorEval = vc.evaluateColorCompatibility(best.slotColorSig, best.tplColorSig, {
+        detectionPass,
+        rawScore,
+        gradScore: best.gradScore,
+        matchesConsensusTab,
+      });
+
+      const gate = vc.evaluateTemplateMatchConfidence({
+        fgScore: best.fgScore,
+        fullScore: best.fullScore,
+        gradScore: best.gradScore,
+        rawScore,
+        rawMargin,
+        chromaDist: colorEval.chromaDist,
+        colorCompatible: colorEval.compatible,
+        isSmallQuad: box.isSmallQuad,
+        isTall: box.shape === 'tall',
+        matchesConsensusTab,
+        sameTabRunnerUp,
+        detectionPass,
+      });
+      if (!gate.accepted) continue;
 
       const strokes = box.shape === 'tall' ? 0 : vc.detectBottomRightRomanStrokes(rgba, W, H, box);
       const entry = vc.resolveTieredItemEntry(best.tpl.entries, strokes);
       if (!entry) continue;
-      const recognized = vc.recognizeStackCountFromRgba(rgba, W, H, box);
-      const quantity = recognized.hasDigits && recognized.quantity >= 1 ? recognized.quantity : 1;
+      if (!vc.isCategoryCompatibleWithStackCount(entry.category, quantity, recognized.hasDigits)) {
+        continue;
+      }
 
       const idx = matched.length;
       if (recognized.hasDigits && recognized.needsOcrFallback && recognized.mask) {

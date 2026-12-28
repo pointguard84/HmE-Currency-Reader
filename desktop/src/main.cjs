@@ -36,13 +36,13 @@ const {
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.13.1';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.14.0';
   } catch {
-    return '2.13.1';
+    return '2.14.0';
   }
 })();
 
-const TABS_CACHE_SCHEMA_VERSION = 5;
+const TABS_CACHE_SCHEMA_VERSION = 6;
 const OCR_IDLE_TIMEOUT_MS = 60_000; // Free ~150 MB RAM when idle in background
 
 function getDataPaths() {
