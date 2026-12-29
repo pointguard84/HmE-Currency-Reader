@@ -36,9 +36,9 @@ const {
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.15.0';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.16.0';
   } catch {
-    return '2.15.0';
+    return '2.16.0';
   }
 })();
 
@@ -69,12 +69,49 @@ function readJsonSafe(filePath, fallback) {
   }
 }
 
+const MAX_ICON_BYTES = 2 * 1024 * 1024;
+const MAX_SCREENSHOT_BYTES = 25 * 1024 * 1024;
+const MAX_OCR_DATAURL_CHARS = 512 * 1024;
+
+// Single-instance lock prevents duplicate tray icons, F9 conflicts, and stacked overlays
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (controlWin && !controlWin.isDestroyed()) {
+      if (controlWin.isMinimized()) controlWin.restore();
+      controlWin.show();
+      controlWin.focus();
+    } else if (app.isReady()) {
+      createControlWindow();
+    }
+  });
+}
+
 function writeJsonSafe(filePath, data) {
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
   try {
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(tmpPath, filePath);
   } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore temp cleanup failure
+    }
     console.error('[ExileLens] Cache write error:', err.message);
   }
+}
+
+function hardenLocalWindow(win) {
+  if (!win || win.isDestroyed()) return;
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, navUrl) => {
+    if (!String(navUrl || '').startsWith('file://')) {
+      event.preventDefault();
+    }
+  });
 }
 
 function persistTabsCache() {
@@ -194,6 +231,10 @@ let updateState = {
   checkedAt: null,
 };
 
+let priceRetryTimer = null;
+let priceRetryAttempt = 0;
+const pendingIconFetches = new Map();
+
 let overlayWin = null;
 let scannerWin = null;
 let summaryWin = null;
@@ -202,12 +243,41 @@ let roiTargetDisplayId = null;
 let roiSelectorTarget = 'stash';
 let controlWin = null;
 let tray = null;
+let rebuildTrayMenu = null;
 
-function buildStatePayload() {
+function buildSlimPriceCache(cache) {
+  if (!cache || typeof cache !== 'object') {
+    return {
+      league: 'Lädt...',
+      divineToChaos: 1,
+      activeCategories: [],
+      itemCount: 0,
+      fetchedAt: null,
+      offlineFallback: false,
+    };
+  }
+  const itemCount =
+    typeof cache.itemCount === 'number'
+      ? cache.itemCount
+      : Object.keys(cache.prices || {}).length;
+  return {
+    league: cache.league,
+    leagues: cache.leagues,
+    divineToChaos: cache.divineToChaos,
+    activeCategories: cache.activeCategories,
+    itemCount,
+    fetchedAt: cache.fetchedAt,
+    offlineFallback: Boolean(cache.offlineFallback),
+    errorMessage: cache.errorMessage || null,
+  };
+}
+
+function buildStatePayload({ includeFullPrices = false } = {}) {
   const divineRate = priceCache?.divineToChaos || 1;
   const allDisplays = screen.getAllDisplays();
   const primaryId = screen.getPrimaryDisplay().id;
   const targetDisplay = resolveTargetDisplay(config?.roi?.displayId);
+  const itemCount = Object.keys(priceCache?.prices || {}).length;
   return {
     appVersion: PKG_VERSION,
     config,
@@ -225,7 +295,10 @@ function buildStatePayload() {
       ...targetDisplay.bounds,
       scaleFactor: targetDisplay.scaleFactor || 1,
     },
-    priceCache,
+    // Send lightweight price metadata (~4 KB) to UI windows; send full 727-item price catalog ONLY to scannerWin!
+    priceCache: includeFullPrices
+      ? { ...priceCache, itemCount }
+      : buildSlimPriceCache({ ...priceCache, itemCount }),
     tabsCache,
     liveOverlayItems,
     overlayEpoch,
@@ -250,14 +323,17 @@ function buildStatePayload() {
 }
 
 function broadcastState({ includeOverlay = true, includeScanner = true } = {}) {
-  const payload = buildStatePayload();
-  const targets = [summaryWin, controlWin];
-  if (includeOverlay) targets.push(overlayWin);
-  if (includeScanner) targets.push(scannerWin);
-  for (const win of targets) {
+  const uiPayload = buildStatePayload({ includeFullPrices: false });
+  const uiTargets = [summaryWin, controlWin];
+  if (includeOverlay) uiTargets.push(overlayWin);
+  for (const win of uiTargets) {
     if (win && !win.isDestroyed()) {
-      win.webContents.send('exilelens:state', payload);
+      win.webContents.send('exilelens:state', uiPayload);
     }
+  }
+  if (includeScanner && scannerWin && !scannerWin.isDestroyed()) {
+    const scannerPayload = buildStatePayload({ includeFullPrices: true });
+    scannerWin.webContents.send('exilelens:state', scannerPayload);
   }
 }
 
@@ -396,11 +472,20 @@ function recalculateTabsFromPrices() {
   persistTabsCache();
 }
 
+function clearPriceRetryTimer() {
+  if (priceRetryTimer) {
+    clearTimeout(priceRetryTimer);
+    priceRetryTimer = null;
+  }
+}
+
 async function refreshPricesFromPoeNinja() {
+  clearPriceRetryTimer();
   try {
     const snap = await fetchPoeNinjaSnapshot(config.leagueOverride || null, {
       extraCategories: config.extraCategories || [],
     });
+    priceRetryAttempt = 0;
     const nextHash = computePriceSnapshotHash(snap);
     const pricesChanged = nextHash !== lastPriceHash;
     priceCache = snap;
@@ -422,6 +507,16 @@ async function refreshPricesFromPoeNinja() {
       errorMessage: 'Offline-Cache aktiv: poe.ninja aktuell nicht erreichbar.',
     };
     broadcastState({ includeOverlay: false, includeScanner: false });
+
+    // Auto-retry quickly after transient boot/Wi-Fi disconnects (20s -> 60s -> 180s)
+    const retryDelaysMs = [20_000, 60_000, 180_000];
+    if (priceRetryAttempt < retryDelaysMs.length) {
+      const delayMs = retryDelaysMs[priceRetryAttempt++];
+      priceRetryTimer = setTimeout(() => {
+        priceRetryTimer = null;
+        refreshPricesFromPoeNinja().catch(() => {});
+      }, delayMs);
+    }
   }
 }
 
@@ -799,6 +894,7 @@ function createOverlayWindow() {
   overlayWin.setAlwaysOnTop(true, 'screen-saver');
   overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   overlayWin.setBounds(disp.bounds, false);
+  hardenLocalWindow(overlayWin);
   overlayWin.loadFile(path.join(__dirname, 'overlay.html'));
   overlayWin.webContents.on('did-finish-load', () => {
     syncOverlayWindowBounds();
@@ -821,6 +917,7 @@ function createScannerWindow() {
       backgroundThrottling: false,
     },
   });
+  hardenLocalWindow(scannerWin);
   scannerWin.loadFile(path.join(__dirname, 'scanner.html'));
   scannerWin.webContents.on('did-finish-load', () => {
     broadcastState({ includeOverlay: false, includeScanner: true });
@@ -850,6 +947,7 @@ function createSummaryWindow() {
   summaryWin.setAlwaysOnTop(true, 'screen-saver');
   summaryWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   summaryWin.setBounds(bounds, false);
+  hardenLocalWindow(summaryWin);
   summaryWin.loadFile(path.join(__dirname, 'summary.html'));
 
   summaryWin.on('moved', () => {
@@ -923,6 +1021,7 @@ function openRoiSelectorWindow(requestedDisplayId, target = 'stash') {
   });
   roiWin.setAlwaysOnTop(true, 'screen-saver');
   roiWin.setBounds(disp.bounds, false);
+  hardenLocalWindow(roiWin);
   roiWin.loadFile(path.join(__dirname, 'roi-selector.html'), {
     query: { target: roiSelectorTarget },
   });
@@ -1006,6 +1105,7 @@ function createControlWindow() {
     },
   });
   controlWin.setMenuBarVisibility(false);
+  hardenLocalWindow(controlWin);
   controlWin.loadFile(path.join(__dirname, 'control.html'));
   controlWin.webContents.on('did-finish-load', () =>
     broadcastState({ includeOverlay: false, includeScanner: false })
@@ -1051,7 +1151,12 @@ function createSystemTray() {
       },
     ]);
 
-  tray.setContextMenu(buildMenu());
+  rebuildTrayMenu = () => {
+    if (tray && !tray.isDestroyed()) {
+      tray.setContextMenu(buildMenu());
+    }
+  };
+  rebuildTrayMenu();
   tray.on('click', () => createControlWindow());
   tray.on('double-click', () => createControlWindow());
 }
@@ -1113,10 +1218,17 @@ app.whenReady().then(async () => {
   const savedRitualRoi =
     savedConfig?.ritualRoi && typeof savedConfig.ritualRoi === 'object' ? savedConfig.ritualRoi : null;
 
+  const savedMinDisplayDiv = Number(savedConfig?.minDisplayDivine);
+  const clampedMinDisplayDiv =
+    Number.isFinite(savedMinDisplayDiv) && savedMinDisplayDiv > 0
+      ? Math.min(1000, Number(savedMinDisplayDiv.toFixed(3)))
+      : 0;
+
   config = {
     roi: defaultRoi,
     ritualRoi: null,
     ritualEnabled: true,
+    minDisplayDivine: 0,
     hotkey: 'F9',
     summaryPosition: centeredSummaryPos,
     summaryPositionCustomized: false,
@@ -1129,6 +1241,7 @@ app.whenReady().then(async () => {
     ritualRoi: savedRitualRoi ? { ...savedRitualRoi } : null,
     ritualEnabled:
       savedConfig?.ritualEnabled !== undefined ? Boolean(savedConfig.ritualEnabled) : true,
+    minDisplayDivine: clampedMinDisplayDiv,
     summaryAutoShow: Boolean(savedConfig?.summaryAutoShow),
     summaryPositionCustomized: Boolean(savedConfig?.summaryPositionCustomized),
     summaryPosition:
@@ -1218,6 +1331,7 @@ app.whenReady().then(async () => {
 
 app.on('will-quit', async () => {
   globalShortcut.unregisterAll();
+  clearPriceRetryTimer();
   if (ocrIdleTimer) clearTimeout(ocrIdleTimer);
   if (ocrWorker) {
     try {
@@ -1229,7 +1343,10 @@ app.on('will-quit', async () => {
 });
 
 // IPC Handlers
-ipcMain.handle('exilelens:get-state', () => buildStatePayload());
+ipcMain.handle('exilelens:get-state', (evt) => {
+  const isScanner = Boolean(scannerWin && !scannerWin.isDestroyed() && evt?.sender === scannerWin.webContents);
+  return buildStatePayload({ includeFullPrices: isScanner });
+});
 
 function matchScreenSourceForDisplay(sources, disp) {
   if (!sources || sources.length === 0) return null;
@@ -1554,7 +1671,7 @@ ipcMain.handle('exilelens:set-overlay-capture-mute', (_evt, muted, zone) => {
         if (next) {
           overlayWin.webContents.send('exilelens:instant-hide', 'ritual');
         } else {
-          overlayWin.webContents.send('exilelens:state', buildStatePayload());
+          overlayWin.webContents.send('exilelens:state', buildStatePayload({ includeFullPrices: false }));
         }
       }
     }
@@ -1566,7 +1683,7 @@ ipcMain.handle('exilelens:set-overlay-capture-mute', (_evt, muted, zone) => {
       if (next) {
         overlayWin.webContents.send('exilelens:instant-hide', 'stash');
       } else {
-        overlayWin.webContents.send('exilelens:state', buildStatePayload());
+        overlayWin.webContents.send('exilelens:state', buildStatePayload({ includeFullPrices: false }));
       }
     }
   }
@@ -1751,6 +1868,31 @@ ipcMain.handle('exilelens:toggle-summary-autoshow', (_evt, enabled) => {
   return config.summaryAutoShow;
 });
 
+ipcMain.handle('exilelens:reset-summary-position', () => {
+  config.summaryPositionCustomized = false;
+  syncSummaryWindowBounds();
+  writeJsonSafe(paths.config, config);
+  broadcastState({ includeOverlay: false, includeScanner: false });
+  return config.summaryPosition;
+});
+
+ipcMain.handle('exilelens:toggle-overlay-enabled', (_evt, enabled) => {
+  overlayEnabled = enabled === undefined ? !overlayEnabled : Boolean(enabled);
+  syncOverlayWindowVisibility();
+  if (typeof rebuildTrayMenu === 'function') rebuildTrayMenu();
+  broadcastState({ includeOverlay: true, includeScanner: true });
+  return overlayEnabled;
+});
+
+ipcMain.handle('exilelens:set-min-display-divine', (_evt, rawVal) => {
+  const parsed = Number(rawVal);
+  config.minDisplayDivine =
+    Number.isFinite(parsed) && parsed > 0 ? Math.min(1000, Number(parsed.toFixed(3))) : 0;
+  writeJsonSafe(paths.config, config);
+  broadcastState({ includeOverlay: true, includeScanner: false });
+  return config.minDisplayDivine;
+});
+
 ipcMain.handle('exilelens:select-tab', (_evt, tabId, subTabKey) => {
   if (tabsCache[tabId]) {
     activeTabId = tabId;
@@ -1791,6 +1933,17 @@ ipcMain.handle('exilelens:scan-screenshot-file', async () => {
   if (pick.canceled || !pick.filePaths[0]) return false;
 
   const filePath = pick.filePaths[0];
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size > MAX_SCREENSHOT_BYTES) {
+      lastError = 'Screenshot-Datei ist zu groß (max. 25 MB erlaubt).';
+      lastScanStatus = lastError;
+      broadcastState({ includeOverlay: false, includeScanner: false });
+      return false;
+    }
+  } catch {
+    return false;
+  }
   const ext = path.extname(filePath).toLowerCase();
   const mime =
     ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
@@ -1812,13 +1965,9 @@ ipcMain.handle('exilelens:scan-screenshot-file', async () => {
   return true;
 });
 
-/**
- * Resilient disk-cached official PoE2 icon fetcher with timeout + 2x retry.
- * Strictly allowlisted to assets.poe.ninja/poe2/items/ and web.poecdn.com/gen/image/.
- */
-ipcMain.handle('exilelens:fetch-icon-dataurl', async (_evt, rawUrl) => {
+function isAllowedIconUrl(urlStr) {
   try {
-    const parsed = new URL(String(rawUrl || ''));
+    const parsed = new URL(String(urlStr || ''));
     const isPoeNinja =
       parsed.protocol === 'https:' &&
       parsed.hostname === 'assets.poe.ninja' &&
@@ -1827,10 +1976,22 @@ ipcMain.handle('exilelens:fetch-icon-dataurl', async (_evt, rawUrl) => {
       parsed.protocol === 'https:' &&
       parsed.hostname === 'web.poecdn.com' &&
       parsed.pathname.startsWith('/gen/image/');
+    return { ok: isPoeNinja || isPoeCdn, isPoeCdn, safeUrl: parsed.toString() };
+  } catch {
+    return { ok: false, isPoeCdn: false, safeUrl: '' };
+  }
+}
 
-    if (!isPoeNinja && !isPoeCdn) return null;
+/**
+ * Resilient disk-cached official PoE2 icon fetcher with in-flight deduplication,
+ * atomic disk writes, redirect host verification, 2 MB cap, and 3x retry.
+ */
+ipcMain.handle('exilelens:fetch-icon-dataurl', async (_evt, rawUrl) => {
+  try {
+    const check = isAllowedIconUrl(rawUrl);
+    if (!check.ok) return null;
 
-    const safeUrl = parsed.toString();
+    const { safeUrl, isPoeCdn } = check;
     const ext = isPoeCdn ? 'png' : 'webp';
     const mime = isPoeCdn ? 'image/png' : 'image/webp';
     const hash = crypto.createHash('sha1').update(safeUrl).digest('hex');
@@ -1838,37 +1999,65 @@ ipcMain.handle('exilelens:fetch-icon-dataurl', async (_evt, rawUrl) => {
 
     if (fs.existsSync(localFile)) {
       const cached = fs.readFileSync(localFile);
-      if (cached.length > 64) {
+      if (cached.length > 64 && cached.length <= MAX_ICON_BYTES) {
         return `data:${mime};base64,${cached.toString('base64')}`;
       }
     }
 
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
-      try {
-        const res = await fetch(safeUrl, {
-          headers: { 'User-Agent': 'ExileLens-PoE2-Desktop/2.9 (+https://poe.ninja/poe2)' },
-          signal: controller.signal,
-        });
-        if (res.ok) {
-          const buf = Buffer.from(await res.arrayBuffer());
-          if (buf.length > 64) {
-            fs.writeFileSync(localFile, buf);
-            return `data:${mime};base64,${buf.toString('base64')}`;
-          }
-        }
-        if (res.status === 404) return null;
-      } catch {
-        // Retry with short backoff
-      } finally {
-        clearTimeout(timer);
-      }
-      if (attempt < 2) {
-        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
-      }
+    if (pendingIconFetches.has(safeUrl)) {
+      return pendingIconFetches.get(safeUrl);
     }
-    return null;
+
+    const fetchPromise = (async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6000);
+        try {
+          const res = await fetch(safeUrl, {
+            headers: { 'User-Agent': `ExileLens-PoE2-Desktop/${PKG_VERSION} (+https://poe.ninja/poe2)` },
+            signal: controller.signal,
+          });
+          if (res.ok) {
+            if (res.url && !isAllowedIconUrl(res.url).ok) {
+              return null;
+            }
+            const contentLen = Number.parseInt(res.headers.get('content-length') || '0', 10);
+            if (Number.isFinite(contentLen) && contentLen > MAX_ICON_BYTES) {
+              return null;
+            }
+            const buf = Buffer.from(await res.arrayBuffer());
+            if (buf.length > 64 && buf.length <= MAX_ICON_BYTES) {
+              const tmpIcon = `${localFile}.tmp.${process.pid}.${Date.now()}`;
+              try {
+                fs.writeFileSync(tmpIcon, buf);
+                fs.renameSync(tmpIcon, localFile);
+              } catch {
+                try {
+                  if (fs.existsSync(tmpIcon)) fs.unlinkSync(tmpIcon);
+                } catch {}
+              }
+              return `data:${mime};base64,${buf.toString('base64')}`;
+            }
+          }
+          if (res.status === 404) return null;
+        } catch {
+          // Retry with short backoff
+        } finally {
+          clearTimeout(timer);
+        }
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+        }
+      }
+      return null;
+    })();
+
+    pendingIconFetches.set(safeUrl, fetchPromise);
+    try {
+      return await fetchPromise;
+    } finally {
+      pendingIconFetches.delete(safeUrl);
+    }
   } catch {
     return null;
   }
@@ -1880,7 +2069,14 @@ ipcMain.handle('exilelens:ocr-digits-batch', async (_evt, crops) => {
     const worker = await ensureOcrWorker();
     const out = [];
     for (const crop of crops.slice(0, 576)) {
-      if (!crop || typeof crop.dataUrl !== 'string') continue;
+      if (
+        !crop ||
+        typeof crop.dataUrl !== 'string' ||
+        !crop.dataUrl.startsWith('data:image/') ||
+        crop.dataUrl.length > MAX_OCR_DATAURL_CHARS
+      ) {
+        continue;
+      }
       try {
         const res = await worker.recognize(crop.dataUrl);
         let digits = String(res?.data?.text || '').replace(/[^0-9]/g, '');

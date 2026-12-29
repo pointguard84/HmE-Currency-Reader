@@ -81,6 +81,7 @@ const PREVIEW_FILE_ALLOWLIST = new Map<string, string>([
   ['roi-selector.html', 'text/html; charset=utf-8'],
   ['visionCore.cjs', 'application/javascript; charset=utf-8'],
   ['poe2Vision.js', 'application/javascript; charset=utf-8'],
+  ['summary.cjs', 'application/javascript; charset=utf-8'],
 ]);
 
 const ALLOWED_ICON_HOSTS = new Set(['assets.poe.ninja', 'web.poecdn.com']);
@@ -117,9 +118,9 @@ function readDesktopVersion(): string {
   try {
     const pkgPath = path.resolve(__dirname, 'desktop', 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
-    return pkg.version || '2.15.0';
+    return pkg.version || '2.16.0';
   } catch {
-    return '2.15.0';
+    return '2.16.0';
   }
 }
 
@@ -432,12 +433,40 @@ async function startServer() {
           res.status(upstream.status).end();
           return;
         }
+        if (upstream.url) {
+          try {
+            const finalParsed = new URL(upstream.url);
+            const finalValidPath =
+              (finalParsed.hostname === 'assets.poe.ninja' && finalParsed.pathname.startsWith('/poe2/items/')) ||
+              (finalParsed.hostname === 'web.poecdn.com' && finalParsed.pathname.startsWith('/gen/image/'));
+            if (
+              finalParsed.protocol !== 'https:' ||
+              !ALLOWED_ICON_HOSTS.has(finalParsed.hostname) ||
+              !finalValidPath
+            ) {
+              res.status(403).end();
+              return;
+            }
+          } catch {
+            res.status(403).end();
+            return;
+          }
+        }
+        const contentLen = Number.parseInt(upstream.headers.get('content-length') || '0', 10);
+        if (Number.isFinite(contentLen) && contentLen > 2 * 1024 * 1024) {
+          res.status(413).end();
+          return;
+        }
         const contentType = upstream.headers.get('content-type') || 'image/webp';
         if (!contentType.startsWith('image/')) {
           res.status(415).end();
           return;
         }
         const buf = Buffer.from(await upstream.arrayBuffer());
+        if (buf.length > 2 * 1024 * 1024) {
+          res.status(413).end();
+          return;
+        }
         if (iconCache.size < 1200) {
           iconCache.set(safeUrl, { buf, contentType });
         }

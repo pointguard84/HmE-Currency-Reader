@@ -71,6 +71,38 @@
         margin-top: 2px;
         line-height: 1.2;
       }
+      .header-actions {
+        -webkit-app-region: no-drag;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .copy-btn {
+        -webkit-app-region: no-drag;
+        background: #141822;
+        border: 1px solid #2d3445;
+        color: #cfd5e3;
+        font-family: inherit;
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 4px 8px;
+        height: 26px;
+        border-radius: 4px;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+      }
+      .copy-btn:hover {
+        background: #1c2230;
+        border-color: #c89b3c;
+        color: #f3e0b5;
+      }
+      .copy-btn.copied {
+        background: rgba(84, 196, 129, 0.16);
+        border-color: #54c481;
+        color: #7ee3a6;
+      }
       .close-btn {
         -webkit-app-region: no-drag;
         background: transparent;
@@ -277,7 +309,10 @@
           <h1>ExileLens · Top 15 Summary</h1>
           <p id="meta">Verbinde mit poe.ninja...</p>
         </div>
-        <button class="close-btn" id="closeBtn" title="Schließen" aria-label="Summary schließen">×</button>
+        <div class="header-actions">
+          <button class="copy-btn" id="copyBtn" title="Summary als Text in die Zwischenablage kopieren" aria-label="Summary kopieren">Kopieren</button>
+          <button class="close-btn" id="closeBtn" title="Schließen" aria-label="Summary schließen">×</button>
+        </div>
       </div>
 
       <div class="totals">
@@ -306,10 +341,60 @@
       </div>
     </div>
 
+    <script src="./summary.cjs"></script>
     <script>
       const api = window.exileLensDesktop;
       const closeBtn = document.getElementById('closeBtn');
+      const copyBtn = document.getElementById('copyBtn');
+      let lastRenderedState = null;
+      let copyResetTimer = null;
+
       if (closeBtn && api) closeBtn.onclick = () => api.closeSummary();
+
+      async function copyTextSafe(text) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          try {
+            await navigator.clipboard.writeText(text);
+            return true;
+          } catch {}
+        }
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          ta.remove();
+          return ok;
+        } catch {
+          return false;
+        }
+      }
+
+      if (copyBtn) {
+        copyBtn.onclick = async () => {
+          if (!lastRenderedState) return;
+          const helper = window.ExileLensSummary;
+          const text =
+            helper && typeof helper.formatSummaryClipboardText === 'function'
+              ? helper.formatSummaryClipboardText(
+                  lastRenderedState.summary,
+                  lastRenderedState.priceCache?.league
+                )
+              : '';
+          if (!text) return;
+          const ok = await copyTextSafe(text);
+          if (copyResetTimer) clearTimeout(copyResetTimer);
+          copyBtn.textContent = ok ? 'Kopiert!' : 'Fehler';
+          copyBtn.classList.toggle('copied', ok);
+          copyResetTimer = setTimeout(() => {
+            copyBtn.textContent = 'Kopieren';
+            copyBtn.classList.remove('copied');
+          }, 1600);
+        };
+      }
 
       function fmtDiv(v, unitMode = false) {
         const num = Number(v || 0);
@@ -321,6 +406,7 @@
 
       function render(state) {
         if (!state) return;
+        lastRenderedState = state;
         const divRate = Math.max(1, state.priceCache?.divineToChaos || 1);
         const league = state.priceCache?.league || 'PoE2';
         const hotkey = state.config?.hotkey || 'F9';

@@ -116,7 +116,14 @@
         return Array.isArray(state.liveRitualItems) ? state.liveRitualItems : [];
       }
 
-      function buildZoneRenderKey(visible, roi, items, divRate) {
+      function filterItemsByMinDivine(items, divineRate, minDisplayDivine) {
+        const threshold = Number(minDisplayDivine) || 0;
+        if (threshold <= 0) return items;
+        const minChaos = threshold * Math.max(1, divineRate) - 1e-6;
+        return items.filter((item) => (Number(item?.totalChaosValue) || 0) >= minChaos);
+      }
+
+      function buildZoneRenderKey(visible, roi, items, divRate, minDisplayDivine) {
         if (!visible || !roi || items.length === 0) return 'HIDDEN';
         const roiBox = resolveRoiViewportBox(roi);
         const roiPart = roiBox
@@ -125,7 +132,7 @@
         const itemPart = items
           .map((i) => `${i.xPct ?? i.screenX}:${i.bottomYPct ?? i.screenBottomY}:${i.wPct ?? i.screenW}:${i.totalChaosValue}`)
           .join('|');
-        return `${window.innerWidth}x${window.innerHeight}|${divRate}|${roiPart}|${itemPart}`;
+        return `${window.innerWidth}x${window.innerHeight}|${divRate}|${minDisplayDivine}|${roiPart}|${itemPart}`;
       }
 
       function renderZoneTags(containerEl, roi, items, divineRate) {
@@ -176,14 +183,25 @@
       function renderOverlay() {
         if (!currentState) return;
         const divineRate = Math.max(1, currentState.priceCache?.divineToChaos || 1);
+        const minDisplayDivine = Math.max(0, Number(currentState.config?.minDisplayDivine) || 0);
 
         // 1) Primary Stash Zone
         const stashVisible =
           currentState.overlayVisible !== false &&
           currentState.stashOpen !== false &&
           currentState.overlayCaptureMuted !== true;
-        const stashItems = resolveLiveItems(currentState);
-        const stashKey = buildZoneRenderKey(stashVisible, currentState.config?.roi, stashItems, divineRate);
+        const stashItems = filterItemsByMinDivine(
+          resolveLiveItems(currentState),
+          divineRate,
+          minDisplayDivine
+        );
+        const stashKey = buildZoneRenderKey(
+          stashVisible,
+          currentState.config?.roi,
+          stashItems,
+          divineRate,
+          minDisplayDivine
+        );
         if (stashKey !== lastStashRenderKey) {
           lastStashRenderKey = stashKey;
           if (stashKey === 'HIDDEN') {
@@ -200,12 +218,17 @@
           Boolean(currentState.config?.ritualRoi) &&
           currentState.ritualOpen === true &&
           currentState.ritualCaptureMuted !== true;
-        const ritualItems = resolveRitualItems(currentState);
+        const ritualItems = filterItemsByMinDivine(
+          resolveRitualItems(currentState),
+          divineRate,
+          minDisplayDivine
+        );
         const ritualKey = buildZoneRenderKey(
           ritualVisible,
           currentState.config?.ritualRoi,
           ritualItems,
-          divineRate
+          divineRate,
+          minDisplayDivine
         );
         if (ritualKey !== lastRitualRenderKey) {
           lastRitualRenderKey = ritualKey;

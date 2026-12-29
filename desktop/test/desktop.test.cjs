@@ -2186,6 +2186,123 @@ test('v2.15.0 architecture: hover-hide in-place recovery + 2nd Ritual ROI wiring
   assert.equal(/async function watchRitualStep/.test(scannerHtml), true);
 });
 
+// =========================================================================
+// 18. v2.16.0 Upgrades: Performance, Reliability, Usability & Hardening
+//     (Lazy gradients, parallel icon decode, slim UI IPC, single-instance
+//      lock, atomic writes, offline auto-retry, cross-tab search, clipboard
+//      export, minDisplayDivine filter, & BrowserWindow/icon hardening)
+// =========================================================================
+test('summary v2.16.0: formatSummaryClipboardText & searchItemsAcrossTabs produce exact German output and multi-token search results', () => {
+  const tabsCache = {
+    currency: {
+      tabId: 'currency',
+      label: 'Currency Tab',
+      subTabs: {
+        Standard: {
+          items: [
+            { name: 'Divine Orb', category: 'Currency', quantity: 14, unitChaosValue: 100, totalChaosValue: 1400 },
+            { name: 'Orb of Annulment', category: 'Currency', quantity: 5, unitChaosValue: 40, totalChaosValue: 200 },
+          ],
+        },
+      },
+    },
+    ritual: {
+      tabId: 'ritual',
+      label: 'Ritual Tab',
+      subTabs: {
+        'Omens & Audience': {
+          items: [
+            { name: 'Omen of Whittling', category: 'Ritual', quantity: 2, unitChaosValue: 250, totalChaosValue: 500 },
+          ],
+        },
+      },
+    },
+    breach: {
+      tabId: 'breach',
+      label: 'Breach Tab',
+      subTabs: {
+        'Catalysts & Splinters': {
+          items: [
+            { name: 'Reaver Catalyst', category: 'Breach', quantity: 10, unitChaosValue: 30, totalChaosValue: 300 },
+          ],
+        },
+      },
+    },
+  };
+
+  const sum = summary.buildOverOneDivineSummary(tabsCache, 100);
+  const clip = summary.formatSummaryClipboardText(sum, 'Conquerors of Wraeclast');
+  assert.equal(clip.includes('ExileLens PoE2 Stash Summary (Conquerors of Wraeclast)'), true);
+  assert.equal(clip.includes('Gesamtwert: 24,00 div (3 Tabs · 4 Items)'), true);
+  assert.equal(clip.includes('1. Divine Orb (14x) — 14,00 div [Currency Tab]'), true);
+  assert.equal(clip.includes('2. Omen of Whittling (2x) — 5,00 div [Ritual Tab · Omens & Audience]'), true);
+
+  // Empty stash summary formatting
+  const emptyClip = summary.formatSummaryClipboardText(summary.buildOverOneDivineSummary({}, 100), 'Standard');
+  assert.equal(emptyClip.includes('Noch keine Stash-Tabs erfasst.'), true);
+
+  // Cross-tab search: single token, multi-token, and tab-name match
+  const annulHits = summary.searchItemsAcrossTabs(tabsCache, 'annul', 100);
+  assert.equal(annulHits.length, 1);
+  assert.equal(annulHits[0].name, 'Orb of Annulment');
+  assert.equal(annulHits[0].locationLabel, 'Currency Tab');
+  assert.equal(annulHits[0].totalDivineValue, 2);
+
+  const omenHits = summary.searchItemsAcrossTabs(tabsCache, 'whittling ritual', 100);
+  assert.equal(omenHits.length, 1);
+  assert.equal(omenHits[0].name, 'Omen of Whittling');
+
+  const emptySearch = summary.searchItemsAcrossTabs(tabsCache, '   ', 100);
+  assert.deepEqual(emptySearch, []);
+});
+
+test('v2.16.0 architecture: performance (lazy gradients, reusable canvases, slim IPC), reliability (single-instance, atomic writes, offline retry, VideoFrame guard) & usability controls', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const readSrc = (f) => fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8');
+
+  const mainJs = readSrc('main.cjs');
+  const preloadJs = readSrc('preload.cjs');
+  const visionJs = readSrc('poe2Vision.js');
+  const scannerHtml = readSrc('scanner.html');
+  const overlayHtml = readSrc('overlay.html');
+  const summaryHtml = readSrc('summary.html');
+  const controlHtml = readSrc('control.html');
+  const serverTs = fs.readFileSync(path.join(__dirname, '..', '..', 'server.ts'), 'utf8');
+
+  // Performance upgrades
+  assert.equal(/getSharedWorkCanvas/.test(visionJs) && /getSharedSlotCanvases/.test(visionJs), true, 'poe2Vision.js must reuse persistent canvases');
+  assert.equal(/decodedImgs = await Promise\.all/.test(visionJs), true, 'poe2Vision.js must decode icon batches in parallel');
+  assert.equal(/if \(!useQuadMask && bestFg >= 0\.24\)/.test(visionJs) && /if \(!gv\)/.test(visionJs), true, 'poe2Vision.js must compute shifted gradients lazily');
+  assert.equal(/buildSlimPriceCache/.test(mainJs) && /includeFullPrices:\s*false/.test(mainJs), true, 'main.cjs must send slim price metadata to UI windows');
+  assert.equal(/watchCanvas/.test(scannerHtml), false, 'scanner.html must remove dead unused watchCanvas');
+
+  // Reliability & security upgrades
+  assert.equal(/app\.requestSingleInstanceLock\(\)/.test(mainJs), true, 'main.cjs must enforce single-instance lock');
+  assert.equal(/fs\.renameSync\(tmpPath,\s*filePath\)/.test(mainJs), true, 'writeJsonSafe must perform atomic temp-file rename');
+  assert.equal(/retryDelaysMs\s*=\s*\[20_000,\s*60_000,\s*180_000\]/.test(mainJs), true, 'main.cjs must auto-retry poe.ninja after transient startup failure');
+  assert.equal(/hardenLocalWindow/.test(mainJs) && /setWindowOpenHandler/.test(mainJs), true, 'main.cjs must harden local BrowserWindows against popups/external nav');
+  assert.equal(/pendingIconFetches/.test(mainJs) && /MAX_ICON_BYTES/.test(mainJs) && /MAX_SCREENSHOT_BYTES/.test(mainJs), true, 'main.cjs must deduplicate icon fetches and enforce byte caps');
+  assert.equal(/track\.onended/.test(scannerHtml) && /streamReconnectAttempts/.test(scannerHtml), true, 'scanner.html must auto-reconnect ended DWM video tracks');
+  assert.equal(/finalValidPath/.test(serverTs) && /413/.test(serverTs), true, 'server.ts /api/preview-icon must re-validate redirect hosts and cap size');
+
+  // Usability upgrades
+  assert.equal(/exilelens:set-min-display-divine/.test(mainJs) && /setMinDisplayDivine/.test(preloadJs), true);
+  assert.equal(/exilelens:toggle-overlay-enabled/.test(mainJs) && /toggleOverlayEnabled/.test(preloadJs), true);
+  assert.equal(/exilelens:reset-summary-position/.test(mainJs) && /resetSummaryPosition/.test(preloadJs), true);
+  assert.equal(/filterItemsByMinDivine/.test(overlayHtml), true, 'overlay.html must filter live tags by config.minDisplayDivine');
+  assert.equal(/id="copyBtn"/.test(summaryHtml) && /formatSummaryClipboardText/.test(summaryHtml), true, 'summary.html must include Copy button wired to summary.cjs');
+  assert.equal(
+    /id="itemSearchInput"/.test(controlHtml) &&
+      /id="minDisplaySelect"/.test(controlHtml) &&
+      /id="overlayToggleBtn"/.test(controlHtml) &&
+      /id="resetSummaryPosBtn"/.test(controlHtml),
+    true,
+    'control.html must render cross-tab search, min-value filter, overlay toggle, and summary center button'
+  );
+});
+
+
 
 
 

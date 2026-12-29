@@ -192,9 +192,124 @@ function pruneDuplicateTabSnapshots(tabsCache, targetTabId, targetSubTabKey, inc
   return Array.from(prunedTabIds);
 }
 
-module.exports = {
+function formatDivDe(val) {
+  const num = Number(val || 0);
+  if (!Number.isFinite(num) || num <= 0) return '0,00 div';
+  if (num >= 100) return `${num.toFixed(1).replace('.', ',')} div`;
+  return `${num.toFixed(2).replace('.', ',')} div`;
+}
+
+/**
+ * Formats a clean, Discord/chat-ready plain-text summary of the player's PoE2 Stash
+ * (always denominated in Divine Orbs). Pure function for direct unit testing.
+ */
+function formatSummaryClipboardText(summary, league = 'PoE2') {
+  const s = summary || {};
+  const leagueName = String(league || 'PoE2').trim() || 'PoE2';
+  const items = Array.isArray(s.displayItems) && s.displayItems.length > 0
+    ? s.displayItems
+    : Array.isArray(s.topItems)
+      ? s.topItems
+      : [];
+
+  const lines = [
+    `ExileLens PoE2 Stash Summary (${leagueName})`,
+    `Gesamtwert: ${formatDivDe(s.grandTotalDivine)} (${s.scannedTabCount || 0} Tabs · ${s.totalUniqueItemCount || 0} Items)`,
+    `Items >= 1 div: ${formatDivDe(s.overOneDivTotalDivine)} (${(s.overOneDivItems || []).length} Positionen)`,
+  ];
+
+  if (items.length > 0) {
+    lines.push('');
+    lines.push(`Top ${Math.min(15, items.length)} Items:`);
+    items.slice(0, 15).forEach((it, idx) => {
+      const qty = Math.max(1, Math.round(Number(it.quantity) || 1));
+      const tabs = Array.isArray(it.tabs) && it.tabs.length > 0 ? ` [${it.tabs.join(', ')}]` : '';
+      lines.push(`${idx + 1}. ${it.name} (${qty}x) — ${formatDivDe(it.totalDivine)}${tabs}`);
+    });
+  } else {
+    lines.push('');
+    lines.push('Noch keine Stash-Tabs erfasst.');
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * Searches all scanned tabs and sub-tabs for items matching `query` (case-insensitive substring,
+ * multi-token AND match), sorted by descending total value.
+ */
+function searchItemsAcrossTabs(tabsCache, rawQuery, divineToChaosRaw = 1) {
+  const q = String(rawQuery || '').trim().toLowerCase();
+  if (!q) return [];
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const divRate =
+    typeof divineToChaosRaw === 'number' && Number.isFinite(divineToChaosRaw) && divineToChaosRaw > 0
+      ? divineToChaosRaw
+      : 1;
+
+  const matches = [];
+  for (const tab of Object.values(tabsCache || {})) {
+    if (!tab) continue;
+    const subEntries =
+      tab.subTabs && typeof tab.subTabs === 'object' && Object.keys(tab.subTabs).length > 0
+        ? Object.entries(tab.subTabs).map(([subKey, subVal]) => ({
+            tabId: tab.tabId,
+            subTabKey: subKey,
+            locationLabel: subKey === 'Standard' ? tab.label : `${tab.label} · ${subKey}`,
+            items: Array.isArray(subVal?.items) ? subVal.items : [],
+          }))
+        : [
+            {
+              tabId: tab.tabId,
+              subTabKey: 'Standard',
+              locationLabel: tab.label || tab.tabId,
+              items: Array.isArray(tab.items) ? tab.items : [],
+            },
+          ];
+
+    for (const sub of subEntries) {
+      for (const item of sub.items) {
+        const nameLower = String(item?.name || '').toLowerCase();
+        const catLower = String(item?.category || '').toLowerCase();
+        const locLower = String(sub.locationLabel || '').toLowerCase();
+        const hay = `${nameLower} ${catLower} ${locLower}`;
+        if (!tokens.every((tok) => hay.includes(tok))) continue;
+        const qty = Math.max(1, Math.round(Number(item.quantity) || 1));
+        const unitChaos = Number(item.unitChaosValue) || 0;
+        const totalChaos = Number((item.totalChaosValue ?? unitChaos * qty) || 0);
+        matches.push({
+          name: item.name,
+          quantity: qty,
+          unitChaosValue: unitChaos,
+          totalChaosValue: Number(totalChaos.toFixed(2)),
+          unitDivineValue: Number((unitChaos / divRate).toFixed(4)),
+          totalDivineValue: Number((totalChaos / divRate).toFixed(4)),
+          iconUrl: item.iconUrl || null,
+          tabId: sub.tabId,
+          subTabKey: sub.subTabKey,
+          locationLabel: sub.locationLabel,
+        });
+      }
+    }
+  }
+
+  matches.sort((a, b) => b.totalChaosValue - a.totalChaosValue);
+  return matches;
+}
+
+const summaryExports = {
   SINGLE_SUBTAB_IDS,
   buildOverOneDivineSummary,
   pruneDuplicateTabSnapshots,
+  formatSummaryClipboardText,
+  searchItemsAcrossTabs,
 };
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = summaryExports;
+}
+if (typeof window !== 'undefined') {
+  window.ExileLensSummary = summaryExports;
+}
+
 

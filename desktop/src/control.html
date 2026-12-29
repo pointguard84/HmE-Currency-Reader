@@ -285,6 +285,28 @@
         background: rgba(200, 155, 60, 0.14);
         color: #f3dfb0;
       }
+      .search-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 14px;
+        background: #0c0e15;
+        border-bottom: 1px solid #1e222e;
+      }
+      .search-bar input[type="text"] {
+        flex: 1;
+        padding: 5px 9px;
+        font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
+        font-size: 11.5px;
+      }
+      .search-clear-btn {
+        padding: 4px 8px;
+        font-size: 11px;
+        display: none;
+      }
+      .search-clear-btn.visible {
+        display: inline-block;
+      }
       .item-list {
         flex: 1;
         overflow-y: auto;
@@ -533,7 +555,7 @@
 
       <div class="status-line" id="statusBar">
         <span id="statusText">Standby — Overlay erscheint automatisch beim Öffnen des Stash (Summary per Button oder F9).</span>
-        <span class="mono" id="versionTag">v2.15.0 · 100% Lokal</span>
+        <span class="mono" id="versionTag">v2.16.0 · 100% Lokal</span>
       </div>
 
       <section class="workspace">
@@ -552,6 +574,15 @@
               <button class="danger" id="clearTabBtn" style="padding:4px 9px;font-size:11px;">Tab leeren</button>
               <button class="danger" id="clearAllTabsBtn" style="padding:4px 9px;font-size:11px;">Alle leeren</button>
             </div>
+          </div>
+          <div class="search-bar">
+            <input
+              type="text"
+              id="itemSearchInput"
+              placeholder="Item in allen Tabs suchen (z. B. Annul, Omen, Catalyst)..."
+              aria-label="Item in allen Tabs suchen"
+            />
+            <button type="button" id="clearSearchBtn" class="search-clear-btn" title="Suche leeren">×</button>
           </div>
           <div class="subtab-bar" id="subTabBar"></div>
           <div class="item-list" id="inspectorList"></div>
@@ -572,6 +603,7 @@
             <div class="actions">
               <span class="hotkey-box" id="hotkeyDisplay">F9</span>
               <button id="recordHotkeyBtn">Taste belegen</button>
+              <button id="resetSummaryPosBtn" title="Summary wieder mittig auf dem Spiel-Monitor platzieren">Zentrieren</button>
             </div>
           </div>
           <div class="panel-row">
@@ -587,6 +619,22 @@
             <select id="displaySelect" class="display-select" aria-label="Spiel-Monitor auswählen">
               <option value="">Primärmonitor</option>
             </select>
+          </div>
+          <div class="panel-row">
+            <label for="minDisplaySelect" style="font-size:12px;font-weight:600;color:#efe9dc;">
+              Overlay-Mindestwert
+            </label>
+            <div class="actions">
+              <select id="minDisplaySelect" class="display-select" aria-label="Mindestwert für Overlay-Preise">
+                <option value="0">Alle Preise anzeigen</option>
+                <option value="0.05">Ab 0,05 div</option>
+                <option value="0.1">Ab 0,10 div</option>
+                <option value="0.25">Ab 0,25 div</option>
+                <option value="0.5">Ab 0,50 div</option>
+                <option value="1">Ab 1,00 div</option>
+              </select>
+              <button id="overlayToggleBtn" title="Live-Overlay pausieren oder wieder aktivieren">Overlay aktiv</button>
+            </div>
           </div>
           <div class="panel-row">
             <label class="check-label">
@@ -660,11 +708,31 @@
       </section>
     </div>
 
+    <script src="./summary.cjs"></script>
     <script>
       const api = window.exileLensDesktop;
       let recording = false;
       let lastState = null;
       let updaterInputsInitialized = false;
+      let itemSearchQuery = '';
+
+      const itemSearchInput = document.getElementById('itemSearchInput');
+      const clearSearchBtn = document.getElementById('clearSearchBtn');
+      if (itemSearchInput) {
+        itemSearchInput.oninput = (e) => {
+          itemSearchQuery = String(e.target.value || '');
+          if (clearSearchBtn) clearSearchBtn.classList.toggle('visible', itemSearchQuery.trim().length > 0);
+          if (lastState) renderInspector(lastState);
+        };
+      }
+      if (clearSearchBtn) {
+        clearSearchBtn.onclick = () => {
+          itemSearchQuery = '';
+          if (itemSearchInput) itemSearchInput.value = '';
+          clearSearchBtn.classList.remove('visible');
+          if (lastState) renderInspector(lastState);
+        };
+      }
 
       if (api) {
         document.getElementById('roiBtn').onclick = () => {
@@ -690,6 +758,21 @@
           const id = Number(e.target.value);
           if (Number.isFinite(id) && typeof api.setDisplay === 'function') {
             api.setDisplay(id);
+          }
+        };
+        document.getElementById('minDisplaySelect').onchange = (e) => {
+          if (typeof api.setMinDisplayDivine === 'function') {
+            api.setMinDisplayDivine(Number(e.target.value) || 0);
+          }
+        };
+        document.getElementById('overlayToggleBtn').onclick = () => {
+          if (typeof api.toggleOverlayEnabled === 'function') {
+            api.toggleOverlayEnabled(!(lastState?.overlayVisible !== false));
+          }
+        };
+        document.getElementById('resetSummaryPosBtn').onclick = () => {
+          if (typeof api.resetSummaryPosition === 'function') {
+            api.resetSummaryPosition();
           }
         };
         document.getElementById('scanBtn').onclick = () => api.triggerScan();
@@ -785,14 +868,15 @@
           overOneDivItems: [],
           scannedTabCount: 0,
         };
-        const catalogCount = Object.keys(p.prices || {}).length;
+        const catalogCount =
+          typeof p.itemCount === 'number' ? p.itemCount : Object.keys(p.prices || {}).length;
         const catCount = (p.activeCategories || []).length;
 
         document.getElementById('leagueLine').textContent =
           `Liga: ${p.league || 'Lädt...'} · ${catCount} Kategorien aktiv · Preise in Divine · Stündlicher Sync` +
           (p.offlineFallback ? ' · Offline-Cache aktiv' : '');
         document.getElementById('versionTag').textContent =
-          `v${state.appVersion || '2.15.0'} · 100% Lokal`;
+          `v${state.appVersion || '2.16.0'} · 100% Lokal`;
 
         document.getElementById('kpiTotalDiv').textContent = fmtDiv(sum.grandTotalDivine || 0);
         document.getElementById('kpiTotalTabs').textContent =
@@ -829,6 +913,20 @@
         const autoShowCheck = document.getElementById('summaryAutoShowCheck');
         if (autoShowCheck) autoShowCheck.checked = Boolean(state.config?.summaryAutoShow);
         document.getElementById('autoScanCheck').checked = Boolean(state.config?.autoScanOnChange);
+
+        const minDivSel = document.getElementById('minDisplaySelect');
+        if (minDivSel) {
+          const curMin = String(Number(state.config?.minDisplayDivine || 0));
+          const hasOpt = Array.from(minDivSel.options).some((o) => o.value === curMin);
+          minDivSel.value = hasOpt ? curMin : '0';
+        }
+        const overlayToggleBtn = document.getElementById('overlayToggleBtn');
+        if (overlayToggleBtn) {
+          const isOverlayActive = state.overlayVisible !== false;
+          overlayToggleBtn.textContent = isOverlayActive ? 'Overlay aktiv' : 'Overlay pausiert';
+          overlayToggleBtn.classList.toggle('toggle-active', isOverlayActive);
+          overlayToggleBtn.classList.toggle('danger', !isOverlayActive);
+        }
 
         // Render 2nd Ritual ROI controls & status
         const ritualRoi = state.config?.ritualRoi || null;
@@ -976,12 +1074,82 @@
           grid.appendChild(card);
         }
 
-        // Render Active Tab Inspector & Sub-Tabs (always in Divine)
+        renderInspector(state);
+      }
+
+      function renderInspector(state) {
+        const divRate = Math.max(1, Number(state.priceCache?.divineToChaos) || 1);
+        const trimmedQuery = itemSearchQuery.trim();
+        const subBar = document.getElementById('subTabBar');
+        const list = document.getElementById('inspectorList');
+        subBar.textContent = '';
+        list.textContent = '';
+
+        if (trimmedQuery.length > 0 && window.ExileLensSummary) {
+          const results = window.ExileLensSummary.searchItemsAcrossTabs(
+            state.tabsCache,
+            trimmedQuery,
+            divRate
+          );
+          document.getElementById('inspectorTitle').textContent = `Suche · ${results.length} Treffer`;
+          const hint = document.createElement('span');
+          hint.className = 'mono';
+          hint.textContent = `Durchsucht alle gescannten Tabs nach „${trimmedQuery}“`;
+          subBar.appendChild(hint);
+
+          if (results.length === 0) {
+            const emp = document.createElement('div');
+            emp.className = 'empty-inspector';
+            emp.textContent = `Kein gespeichertes Item zu „${trimmedQuery}“ gefunden.`;
+            list.appendChild(emp);
+            return;
+          }
+
+          for (const it of results) {
+            const row = document.createElement('div');
+            row.className = 'item-row';
+
+            const left = document.createElement('div');
+            left.className = 'item-left';
+            if (it.iconUrl) {
+              const img = document.createElement('img');
+              img.className = 'item-icon';
+              img.src = it.iconUrl;
+              img.alt = it.name;
+              img.referrerPolicy = 'no-referrer';
+              img.onerror = () => {
+                img.remove();
+              };
+              left.appendChild(img);
+            }
+            const nameWrap = document.createElement('div');
+            nameWrap.style.minWidth = '0';
+            const n = document.createElement('div');
+            n.className = 'item-name';
+            n.textContent = it.name;
+            const q = document.createElement('div');
+            q.className = 'item-qty';
+            const unitDiv = chaosToDiv(it.unitChaosValue, divRate);
+            q.textContent = `${it.quantity}× · ${fmtDiv(unitDiv, true)} / Stk · ${it.locationLabel}`;
+            nameWrap.appendChild(n);
+            nameWrap.appendChild(q);
+            left.appendChild(nameWrap);
+
+            const pr = document.createElement('div');
+            pr.className = 'item-price';
+            pr.textContent = fmtDiv(chaosToDiv(it.totalChaosValue, divRate));
+
+            row.appendChild(left);
+            row.appendChild(pr);
+            list.appendChild(row);
+          }
+          return;
+        }
+
+        // Standard mode: Active Tab Inspector & Sub-Tabs (always in Divine)
         const activeTab = state.tabsCache?.[state.activeTabId];
         document.getElementById('inspectorTitle').textContent = activeTab?.label || 'Stash Tab';
 
-        const subBar = document.getElementById('subTabBar');
-        subBar.textContent = '';
         const subKeys = Object.keys(activeTab?.subTabs || {});
         if (subKeys.length > 0) {
           for (const sk of subKeys) {
@@ -1000,8 +1168,6 @@
           subBar.appendChild(hint);
         }
 
-        const list = document.getElementById('inspectorList');
-        list.textContent = '';
         const activeItems = [...(activeTab?.items || [])].sort(
           (a, b) => (b.totalChaosValue || 0) - (a.totalChaosValue || 0)
         );
