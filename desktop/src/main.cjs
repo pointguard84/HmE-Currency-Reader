@@ -40,9 +40,9 @@ const {
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.17.0';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.18.0';
   } catch {
-    return '2.17.0';
+    return '2.18.0';
   }
 })();
 

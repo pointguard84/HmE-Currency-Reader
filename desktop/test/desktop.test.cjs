@@ -2271,9 +2271,9 @@ test('v2.16.0 architecture: performance (lazy gradients, reusable canvases, slim
   const serverTs = fs.readFileSync(path.join(__dirname, '..', '..', 'server.ts'), 'utf8');
 
   // Performance upgrades
-  assert.equal(/getSharedWorkCanvas/.test(visionJs) && /getSharedSlotCanvases/.test(visionJs), true, 'poe2Vision.js must reuse persistent canvases');
+  assert.equal(/getSharedWorkCanvas/.test(visionJs) && (/getSharedSlotCanvases/.test(visionJs) || /getSharedSqCtx/.test(visionJs)), true, 'poe2Vision.js must reuse persistent canvases');
   assert.equal(/decodedImgs = await Promise\.all/.test(visionJs), true, 'poe2Vision.js must decode icon batches in parallel');
-  assert.equal(/if \(!useQuadMask && bestFg >= 0\.24\)/.test(visionJs) && /if \(!gv\)/.test(visionJs), true, 'poe2Vision.js must compute shifted gradients lazily');
+  assert.equal(/if \(!useQuadMask && bestFg >= 0\.2[24]\)/.test(visionJs) && /if \(!gv\)/.test(visionJs), true, 'poe2Vision.js must compute shifted gradients lazily');
   assert.equal(/buildSlimPriceCache/.test(mainJs) && /includeFullPrices:\s*false/.test(mainJs), true, 'main.cjs must send slim price metadata to UI windows');
   assert.equal(/watchCanvas/.test(scannerHtml), false, 'scanner.html must remove dead unused watchCanvas');
 
@@ -2390,6 +2390,219 @@ test('v2.17.0 architecture: relaunch lock release, lazy preview, deduplicated br
   assert.equal(/tier-low/.test(overlayHtml) && /tier-mid/.test(overlayHtml) && /tier-div/.test(overlayHtml) && /ritual-best/.test(overlayHtml), true);
   assert.equal(/id="refGuides"/.test(roiSelectorHtml) && /renderReferenceGuides/.test(roiSelectorHtml), true);
 });
+
+// =========================================================================
+// 20. v2.18.0 Upgrades: Full PoE2 Uniques Catalog, Ritual Uniques & Omens
+//     (Crimson/Amber/Multi-Shape Detection), Headhunter/Mageblood/>1d Omen
+//     Callout Highlights, & Instant Ritual Reroll / Window-Close Response
+// =========================================================================
+test('poeNinja v2.18.0: UniqueAccessories/Armours/Weapons categories, poecdn grid dimension decoding & standard-base deduplication', () => {
+  const types = poeNinja.STASH_ITEM_CATEGORIES.map((c) => c.type);
+  assert.equal(types.includes('UniqueAccessories'), true);
+  assert.equal(types.includes('UniqueArmours'), true);
+  assert.equal(types.includes('UniqueWeapons'), true);
+
+  const mkPoecdn = (w, h) => {
+    const b64 = Buffer.from(JSON.stringify([25, 1, { f: 'Art/2DItems/Test', w, h, scale: 1 }])).toString('base64');
+    return `https://web.poecdn.com/gen/image/${b64}/test/Test.png`;
+  };
+
+  assert.deepEqual(poeNinja.parsePoecdnGridDims(mkPoecdn(2, 1), 'auto'), { gridW: 2, gridH: 1, aspect: 'wide' });
+  assert.deepEqual(poeNinja.parsePoecdnGridDims(mkPoecdn(1, 1), 'auto'), { gridW: 1, gridH: 1, aspect: 'square' });
+  assert.deepEqual(poeNinja.parsePoecdnGridDims(mkPoecdn(2, 2), 'auto'), { gridW: 2, gridH: 2, aspect: 'square' });
+  assert.deepEqual(poeNinja.parsePoecdnGridDims(mkPoecdn(1, 2), 'auto'), { gridW: 1, gridH: 2, aspect: 'tall' });
+  assert.deepEqual(poeNinja.parsePoecdnGridDims(mkPoecdn(1, 3), 'auto'), { gridW: 1, gridH: 3, aspect: 'tallNarrow' });
+  assert.deepEqual(poeNinja.parsePoecdnGridDims(mkPoecdn(2, 3), 'auto'), { gridW: 2, gridH: 3, aspect: 'tall2x3' });
+  assert.deepEqual(poeNinja.parsePoecdnGridDims(mkPoecdn(2, 4), 'auto'), { gridW: 2, gridH: 4, aspect: 'tall2x4' });
+
+  // Deduplication prefers standard base over Runeforged/Runemastered outlier, and non-corrupted over corrupted
+  const runeforged = { name: 'Tabula Rasa', baseType: 'Runeforged Garment', listingCount: 2, corrupted: false, chaosValue: 11790 };
+  const standard = { name: 'Tabula Rasa', baseType: 'Garment', listingCount: 349, corrupted: false, chaosValue: 48 };
+  const corrupted = { name: 'Tabula Rasa', baseType: 'Garment', listingCount: 500, corrupted: true, chaosValue: 30 };
+
+  assert.equal(poeNinja.shouldReplaceStashEntry(runeforged, standard), true, 'Standard base must replace Runeforged outlier');
+  assert.equal(poeNinja.shouldReplaceStashEntry(standard, runeforged), false, 'Runeforged outlier must NOT replace standard base');
+  assert.equal(poeNinja.shouldReplaceStashEntry(standard, corrupted), false, 'Corrupted listing must NOT replace non-corrupted');
+  assert.equal(poeNinja.shouldReplaceStashEntry(corrupted, standard), true, 'Non-corrupted must replace corrupted');
+});
+
+test('visionCore v2.18.0: detectRitualSlotsFromRgba & verifyRitualPanelFromRgba detect crimson unaffordable 2x1 Belts, 1x1 Omens & 2x3 Armours intact', () => {
+  const w = 480;
+  const h = 420;
+  const rgba = createCanvasBuffer(w, h, [14, 13, 16, 255]);
+
+  // Paint crisp 2D Ritual Altar UI frame borders so measureStashUiGeometry sees authentic 2D panel
+  for (let x = 16; x < w - 16; x++) {
+    for (const y of [16, 17, h - 18, h - 17, 62, 63]) {
+      const k = (y * w + x) * 4;
+      rgba[k] = 118; rgba[k + 1] = 88; rgba[k + 2] = 56; rgba[k + 3] = 255;
+    }
+  }
+  for (let y = 16; y < h - 16; y++) {
+    for (const x of [16, 17, w - 18, w - 17]) {
+      const k = (y * w + x) * 4;
+      rgba[k] = 118; rgba[k + 1] = 88; rgba[k + 2] = 56; rgba[k + 3] = 255;
+    }
+  }
+
+  // 1) Unaffordable crimson 2x1 Belt (Headhunter/Mageblood): 100x48
+  paintSlot(rgba, w, h, 36, 84, 100, 48, [68, 16, 18], [218, 168, 86]);
+  // 2) Unaffordable crimson 1x1 Omen (Omen of Light >1d): 48x48
+  paintSlot(rgba, w, h, 154, 84, 48, 48, [64, 14, 16], [212, 168, 240]);
+  // 3) Affordable indigo 1x1 Currency: 48x48
+  paintSlot(rgba, w, h, 218, 84, 48, 48, [16, 20, 56], [225, 192, 108]);
+  // 4) Unaffordable crimson 2x3 Body Armour: 98x146
+  paintSlot(rgba, w, h, 286, 84, 98, 146, [66, 15, 18], [190, 148, 104]);
+
+  const det = visionCore.detectRitualSlotsFromRgba(rgba, w, h);
+  assert.equal(det.slots.length, 4, `Expected all 4 Ritual slots (2x1, 1x1 crimson, 1x1 indigo, 2x3), got ${det.slots.length}`);
+
+  const wideSlot = det.slots.find((s) => s.shape === 'wide');
+  const tall2x3Slot = det.slots.find((s) => s.shape === 'tall2x3');
+  const crimsonOmen = det.slots.find((s) => s.shape === 'square' && s.slotTint === 'crimson');
+  const indigoSq = det.slots.find((s) => s.shape === 'square' && s.slotTint === 'indigo');
+
+  assert.ok(wideSlot && wideSlot.slotTint === 'crimson', '2x1 Belt on crimson unaffordable background must remain wide');
+  assert.ok(tall2x3Slot && tall2x3Slot.slotTint === 'crimson', '2x3 Body Armour on crimson background must remain tall2x3');
+  assert.ok(crimsonOmen, '1x1 Omen on crimson background must be detected');
+  assert.ok(indigoSq, '1x1 affordable indigo slot must be detected');
+
+  // Single-pass verification reuses `detection` directly
+  const ver = visionCore.verifyRitualPanelFromRgba(rgba, w, h);
+  assert.equal(ver.isRealRitual, true, `Ritual panel must verify (reason: ${ver.reason})`);
+  assert.equal(ver.slotsCount, 4);
+  assert.ok(ver.detection && ver.detection.slots.length === 4, 'verifyRitualPanelFromRgba must return detection for single-pass reuse');
+});
+
+test('visionCore v2.18.0: classifySpecialItemHighlight marks Headhunter, Mageblood & Omens >= 1 Divine unmistakably', () => {
+  const hh = visionCore.classifySpecialItemHighlight({ name: 'Headhunter', category: 'UniqueAccessories', totalChaosValue: 29400 }, 100);
+  assert.equal(hh?.kind, 'chase-belt');
+  assert.equal(hh?.badgeText, '★ HEADHUNTER');
+
+  const mb = visionCore.classifySpecialItemHighlight({ name: 'Mageblood', category: 'UniqueAccessories', totalChaosValue: 56000 }, 100);
+  assert.equal(mb?.kind, 'chase-belt');
+  assert.equal(mb?.badgeText, '★ MAGEBLOOD');
+
+  const expOmen = visionCore.classifySpecialItemHighlight({ name: 'Omen of Light', category: 'Ritual', totalChaosValue: 1934 }, 100);
+  assert.equal(expOmen?.kind, 'expensive-omen');
+  assert.equal(expOmen?.badgeText, '★ OMEN');
+
+  const exactOneDivOmen = visionCore.classifySpecialItemHighlight({ name: 'Omen of Whittling', category: 'Ritual', totalDivineValue: 1.0 }, 100);
+  assert.equal(exactOneDivOmen?.kind, 'expensive-omen');
+
+  const cheapOmen = visionCore.classifySpecialItemHighlight({ name: 'Omen of Refreshment', category: 'Ritual', totalChaosValue: 25 }, 100);
+  assert.equal(cheapOmen, null, 'Cheap Omens (< 1 Divine) must NOT receive special >1d highlight');
+
+  const divineOrb = visionCore.classifySpecialItemHighlight({ name: 'Divine Orb', category: 'Currency', totalChaosValue: 100 }, 100);
+  assert.equal(divineOrb, null, 'Normal Currency must NOT be flagged as expensive Omen or chase belt');
+});
+
+test('visionCore v2.18.0: evaluateRitualWatchDelta handles instant window close, moving dark maps & interior-only Reroll swaps', () => {
+  // 1) Non-Ritual frame -> instant close-now on tick 1
+  const closed = visionCore.evaluateRitualWatchDelta({
+    openCheck: { isRitualStillOpen: false },
+    cmpPost: { isTabSwitch: false, changedCells: 0 },
+    cmpPre: { isTabSwitch: false, changedCells: 0 },
+    slotCheck: { slotsChanged: false, ratio: 0 },
+    committedItemCount: 6,
+    unstableChangeTicks: 0,
+  });
+  assert.equal(closed.action, 'close-now');
+
+  // 2) Closed onto a dark moving map (continuous motion for 3 ticks) -> close-now!
+  const movingMap = visionCore.evaluateRitualWatchDelta({
+    openCheck: { isRitualStillOpen: true },
+    cmpPost: { isTabSwitch: false, changedCells: 30, changedQuadrants: 3, meanDiff: 18 },
+    cmpPre: { isTabSwitch: false, changedCells: 30, changedQuadrants: 3, meanDiff: 18 },
+    slotCheck: { slotsChanged: true, ratio: 0.8 },
+    committedItemCount: 6,
+    unstableChangeTicks: 3,
+  });
+  assert.equal(movingMap.action, 'close-now');
+  assert.equal(movingMap.reason, 'continuous-motion-closed');
+
+  // 3) Clicked Reroll Favours: outer border static (`isTabSwitch: false`), interior grid swapped!
+  const rerolled = visionCore.evaluateRitualWatchDelta({
+    openCheck: { isRitualStillOpen: true },
+    cmpPost: { isTabSwitch: false, changedCells: 22, changedQuadrants: 3, meanDiff: 12.4 },
+    cmpPre: { isTabSwitch: false, changedCells: 24, changedQuadrants: 3, meanDiff: 13.1 },
+    slotCheck: { slotsChanged: false, ratio: 0.35 },
+    committedItemCount: 6,
+    unstableChangeTicks: 0,
+  });
+  assert.equal(rerolled.action, 'reroll-or-change');
+  assert.equal(rerolled.reason, 'interior-reroll');
+
+  // 4) Steady Ritual window -> steady (zero flicker)
+  const steady = visionCore.evaluateRitualWatchDelta({
+    openCheck: { isRitualStillOpen: true },
+    cmpPost: { isTabSwitch: false, changedCells: 2, changedQuadrants: 0, meanDiff: 1.8 },
+    cmpPre: { isTabSwitch: false, changedCells: 3, changedQuadrants: 0, meanDiff: 2.1 },
+    slotCheck: { slotsChanged: false, ratio: 0 },
+    committedItemCount: 6,
+    unstableChangeTicks: 0,
+  });
+  assert.equal(steady.action, 'steady');
+});
+
+test('visionCore v2.18.0: Ritual confidence & color gates accept crimson Ritual Omens & multi-cell Uniques without relaxing Stash guards', () => {
+  // Crimson Ritual Omen passes Ritual gate
+  const ritualOmen = visionCore.evaluateTemplateMatchConfidence({
+    mode: 'ritual',
+    slotTint: 'crimson',
+    isRitualOmen: true,
+    fgScore: 0.51,
+    fullScore: 0.50,
+    gradScore: 0.31,
+    rawScore: 0.54,
+    rawMargin: 0.06,
+    chromaDist: 0.24,
+    colorCompatible: true,
+  });
+  assert.equal(ritualOmen.accepted, true);
+
+  // Crimson 2x1 Belt (Headhunter/Mageblood) passes Ritual multi-cell Unique gate
+  const ritualBelt = visionCore.evaluateTemplateMatchConfidence({
+    mode: 'ritual',
+    slotTint: 'crimson',
+    isMultiCellUnique: true,
+    fgScore: 0.52,
+    fullScore: 0.49,
+    gradScore: 0.30,
+    rawScore: 0.53,
+    rawMargin: 0.05,
+    chromaDist: 0.25,
+    colorCompatible: true,
+  });
+  assert.equal(ritualBelt.accepted, true);
+
+  // Exact same mediocre scores in Stash unconstrained mode remain strictly rejected (zero Stash regression!)
+  const stashNoise = visionCore.evaluateTemplateMatchConfidence({
+    mode: 'stash',
+    fgScore: 0.51,
+    fullScore: 0.50,
+    gradScore: 0.31,
+    rawScore: 0.54,
+    rawMargin: 0.06,
+    chromaDist: 0.24,
+    colorCompatible: true,
+    matchesConsensusTab: false,
+  });
+  assert.equal(stashNoise.accepted, false);
+
+  // Architecture wiring checks across poe2Vision.js, scanner.html, overlay.html
+  const fs = require('fs');
+  const path = require('path');
+  const readSrc = (f) => fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8');
+  const visionJs = readSrc('poe2Vision.js');
+  const scannerHtml = readSrc('scanner.html');
+  const overlayHtml = readSrc('overlay.html');
+
+  assert.equal(/deTintCrimsonSlotRgba/.test(visionJs) && /tall2x3/.test(visionJs) && /tall2x4/.test(visionJs) && /SQ_MASK_FULL/.test(visionJs), true);
+  assert.equal(/decodeCaptureForRitual/.test(scannerHtml) && /evaluateRitualWatchDelta/.test(scannerHtml) && /preDetected/.test(scannerHtml), true);
+  assert.equal(/slot-callout/.test(overlayHtml) && /chase-belt/.test(overlayHtml) && /expensive-omen/.test(overlayHtml) && /classifySpecialItemHighlight/.test(overlayHtml), true);
+});
+
 
 
 

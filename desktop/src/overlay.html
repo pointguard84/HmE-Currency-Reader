@@ -14,6 +14,86 @@
         user-select: none;
         font-family: "JetBrains Mono", Consolas, monospace;
       }
+      @keyframes chasePulse {
+        0%, 100% {
+          box-shadow:
+            0 0 0 1px rgba(255, 224, 122, 0.96),
+            0 0 12px rgba(255, 114, 46, 0.85),
+            inset 0 0 10px rgba(255, 196, 66, 0.34);
+        }
+        50% {
+          box-shadow:
+            0 0 0 2px rgba(255, 240, 168, 1),
+            0 0 20px rgba(255, 82, 42, 0.98),
+            inset 0 0 14px rgba(255, 214, 92, 0.50);
+        }
+      }
+      @keyframes omenPulse {
+        0%, 100% {
+          box-shadow:
+            0 0 0 1px rgba(224, 168, 255, 0.92),
+            0 0 10px rgba(176, 86, 255, 0.72),
+            inset 0 0 9px rgba(196, 120, 255, 0.26);
+        }
+        50% {
+          box-shadow:
+            0 0 0 1.5px rgba(244, 212, 255, 1),
+            0 0 16px rgba(192, 102, 255, 0.92),
+            inset 0 0 12px rgba(222, 168, 255, 0.42);
+        }
+      }
+      .slot-callout {
+        position: fixed;
+        pointer-events: none;
+        border-radius: 3px;
+        z-index: 4;
+      }
+      .slot-callout.chase-belt {
+        border: 2px solid #ffd86b;
+        background: linear-gradient(180deg, rgba(168, 36, 14, 0.22) 0%, rgba(168, 92, 14, 0.12) 55%, rgba(62, 14, 8, 0.28) 100%);
+        animation: chasePulse 1.4s ease-in-out infinite;
+        z-index: 8;
+      }
+      .slot-callout.expensive-omen {
+        border: 2px solid #d79bff;
+        background: linear-gradient(180deg, rgba(108, 28, 164, 0.22) 0%, rgba(56, 16, 98, 0.10) 55%, rgba(44, 12, 74, 0.28) 100%);
+        animation: omenPulse 1.9s ease-in-out infinite;
+        z-index: 6;
+      }
+      .callout-banner {
+        position: absolute;
+        left: -2px;
+        right: -2px;
+        top: -15px;
+        height: 15px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 9px;
+        font-weight: 800;
+        letter-spacing: 0.05em;
+        line-height: 15px;
+        padding: 0 3px;
+        border-radius: 2px 2px 0 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        text-shadow: 0 1px 2px #000;
+      }
+      .slot-callout.chase-belt .callout-banner {
+        color: #fff3c2;
+        background: linear-gradient(90deg, rgba(122, 16, 10, 0.98) 0%, rgba(188, 56, 14, 0.98) 50%, rgba(122, 16, 10, 0.98) 100%);
+        border: 1px solid #ffd86b;
+        border-bottom: none;
+        box-shadow: 0 -2px 8px rgba(255, 114, 46, 0.65);
+      }
+      .slot-callout.expensive-omen .callout-banner {
+        color: #f6e4ff;
+        background: linear-gradient(90deg, rgba(58, 14, 96, 0.97) 0%, rgba(112, 32, 168, 0.97) 50%, rgba(58, 14, 96, 0.97) 100%);
+        border: 1px solid #d79bff;
+        border-bottom: none;
+        box-shadow: 0 -2px 7px rgba(176, 86, 255, 0.55);
+      }
       .price-tag {
         position: fixed;
         pointer-events: none;
@@ -33,6 +113,7 @@
         text-shadow: 0 1px 2px #000;
         white-space: nowrap;
         overflow: hidden;
+        z-index: 5;
       }
       .price-tag.quad {
         height: 12px;
@@ -59,25 +140,66 @@
         border-bottom: 1px solid #e06a58;
         box-shadow: 0 0 0 1px rgba(224, 106, 88, 0.45);
       }
+      .price-tag.chase-belt {
+        height: 17px;
+        line-height: 17px;
+        font-size: 11.5px;
+        font-weight: 800;
+        color: #fff6cf;
+        background: linear-gradient(to top, rgba(114, 18, 10, 0.98) 0%, rgba(166, 48, 12, 0.95) 85%, rgba(114, 18, 10, 0.85) 100%);
+        border: 1px solid #ffd86b;
+        border-radius: 0 0 3px 3px;
+        z-index: 9;
+      }
+      .price-tag.expensive-omen {
+        height: 16px;
+        line-height: 16px;
+        font-size: 11px;
+        font-weight: 800;
+        color: #f7e6ff;
+        background: linear-gradient(to top, rgba(54, 14, 88, 0.98) 0%, rgba(96, 26, 148, 0.94) 85%, rgba(54, 14, 88, 0.82) 100%);
+        border: 1px solid #d79bff;
+        border-radius: 0 0 3px 3px;
+        z-index: 7;
+      }
     </style>
   </head>
   <body>
     <div id="slots"></div>
     <div id="ritual-slots"></div>
 
+    <script src="./visionCore.cjs"></script>
     <script>
       /**
-       * 100% pure lightweight click-through dual-zone overlay renderer (v2.15.0).
+       * 100% pure lightweight click-through dual-zone overlay renderer (v2.18.0).
        * Renders Stash (#slots) and optional 2nd Ritual ROI (#ritual-slots) independently
-       * with zero screen capture, zero canvas work, zero mouse events, and zero ROI border frame.
+       * with unmistakable mythic callouts for Headhunter, Mageblood & expensive Omens (>= 1d),
+       * zero screen capture, zero canvas work, zero mouse events, and zero ROI border frame.
        */
       const api = window.exileLensDesktop;
+      const vc = window.ExileLensVisionCore;
       const slotsEl = document.getElementById('slots');
       const ritualSlotsEl = document.getElementById('ritual-slots');
 
       let currentState = null;
       let lastStashRenderKey = '';
       let lastRitualRenderKey = '';
+
+      function classifySpecial(item, divineRate) {
+        if (vc && typeof vc.classifySpecialItemHighlight === 'function') {
+          return vc.classifySpecialItemHighlight(item, divineRate);
+        }
+        if (!item) return null;
+        const n = String(item.name || '').trim().toLowerCase();
+        if (n === 'headhunter') return { kind: 'chase-belt', badgeText: '★ HEADHUNTER' };
+        if (n === 'mageblood') return { kind: 'chase-belt', badgeText: '★ MAGEBLOOD' };
+        const cat = String(item.category || '').toLowerCase();
+        if (cat === 'ritual' || cat === 'omens' || n.startsWith('omen of ')) {
+          const div = (Number(item.totalChaosValue) || 0) / Math.max(1, divineRate);
+          if (div >= 1 - 1e-6) return { kind: 'expensive-omen', badgeText: '★ OMEN' };
+        }
+        return null;
+      }
 
       function formatStackPrice(chaosVal, divineRate, isQuad) {
         if (!Number.isFinite(chaosVal) || chaosVal <= 0) return '0d';
@@ -121,7 +243,6 @@
 
       function resolveLiveItems(state) {
         if (Array.isArray(state.liveOverlayItems)) return state.liveOverlayItems;
-        // Fallback for standalone preview harnesses
         const tab = state.tabsCache?.[state.activeTabId];
         return Array.isArray(tab?.items) ? tab.items : [];
       }
@@ -134,7 +255,12 @@
         const threshold = Number(minDisplayDivine) || 0;
         if (threshold <= 0) return items;
         const minChaos = threshold * Math.max(1, divineRate) - 1e-6;
-        return items.filter((item) => (Number(item?.totalChaosValue) || 0) >= minChaos);
+        return items.filter((item) => {
+          // Never hide Headhunter, Mageblood, or expensive Omens even if filter is high
+          const special = classifySpecial(item, divineRate);
+          if (special?.kind === 'chase-belt') return true;
+          return (Number(item?.totalChaosValue) || 0) >= minChaos;
+        });
       }
 
       function buildZoneRenderKey(visible, roi, items, divRate, minDisplayDivine) {
@@ -144,7 +270,10 @@
           ? `${Math.round(roiBox.x)},${Math.round(roiBox.y)},${Math.round(roiBox.width)},${Math.round(roiBox.height)}`
           : 'none';
         const itemPart = items
-          .map((i) => `${i.xPct ?? i.screenX}:${i.bottomYPct ?? i.screenBottomY}:${i.wPct ?? i.screenW}:${i.totalChaosValue}`)
+          .map(
+            (i) =>
+              `${i.name || ''}:${i.category || ''}:${i.xPct ?? i.screenX}:${i.yPct ?? i.screenY}:${i.bottomYPct ?? i.screenBottomY}:${i.wPct ?? i.screenW}:${i.hPct ?? i.screenH}:${i.totalChaosValue}`
+          )
           .join('|');
         return `${window.innerWidth}x${window.innerHeight}|${divRate}|${minDisplayDivine}|${roiPart}|${itemPart}`;
       }
@@ -153,7 +282,10 @@
         const roiBox = resolveRoiViewportBox(roi);
         const frag = document.createDocumentFragment();
 
-        // In Ritual windows, highlight the #1 highest-value offering (>= 0.05 div) for instant Tribute picks
+        // Pre-classify special jackpot items (Headhunter, Mageblood, Omens >= 1 Divine)
+        const specials = items.map((item) => classifySpecial(item, divineRate));
+
+        // In Ritual windows, highlight the #1 highest-value normal offering (>= 0.05 div)
         let ritualBestIdx = -1;
         if (zone === 'ritual' && items.length >= 2) {
           let maxChaos = divineRate * 0.05;
@@ -168,6 +300,7 @@
 
         for (let i = 0; i < items.length; i++) {
           const item = items[i];
+          const special = specials[i];
           const hasPct =
             roiBox &&
             roiBox.width > 0 &&
@@ -181,6 +314,9 @@
           const width = hasPct
             ? Math.max(18, Math.round((item.wPct / 100) * roiBox.width))
             : Math.max(18, Math.round(item.screenW || 36));
+          const top = hasPct && Number.isFinite(item.yPct)
+            ? Math.round(roiBox.y + (item.yPct / 100) * roiBox.height)
+            : Math.round(item.screenY || 0);
           const bottomY = hasPct && Number.isFinite(item.bottomYPct)
             ? Math.round(roiBox.y + (item.bottomYPct / 100) * roiBox.height)
             : hasPct && Number.isFinite(item.yPct) && Number.isFinite(item.hPct)
@@ -190,20 +326,53 @@
                     ? item.screenBottomY
                     : (item.screenY || 0) + (item.screenH || 36)
                 );
+          const height = hasPct && Number.isFinite(item.hPct)
+            ? Math.max(18, Math.round((item.hPct / 100) * roiBox.height))
+            : Math.max(18, bottomY - top);
 
           const isQuad = Boolean(item.isSmallQuad || width < 40);
-          const tagH = isQuad ? 12 : 15;
           const divVal = (Number(item.totalChaosValue) || 0) / Math.max(1, divineRate);
+
+          if (special) {
+            const frame = document.createElement('div');
+            frame.className = 'slot-callout ' + special.kind;
+            frame.dataset.highlightKind = special.kind;
+            frame.style.left = left + 'px';
+            frame.style.top = top + 'px';
+            frame.style.width = width + 'px';
+            frame.style.height = height + 'px';
+
+            const banner = document.createElement('div');
+            banner.className = 'callout-banner';
+            banner.textContent = special.badgeText;
+            frame.appendChild(banner);
+            frag.appendChild(frame);
+          }
+
+          const tagH =
+            special?.kind === 'chase-belt'
+              ? 17
+              : special?.kind === 'expensive-omen'
+                ? 16
+                : isQuad
+                  ? 12
+                  : 15;
           const tierClass =
             divVal >= 1 ? ' high tier-div' : divVal >= 0.15 ? ' tier-mid' : ' tier-low';
-          const ritualBestClass = i === ritualBestIdx ? ' ritual-best' : '';
+          const specialClass = special ? ' ' + special.kind : '';
+          const ritualBestClass = !special && i === ritualBestIdx ? ' ritual-best' : '';
 
           const label = document.createElement('div');
-          label.className = 'price-tag' + (isQuad ? ' quad' : '') + tierClass + ritualBestClass;
+          label.className =
+            'price-tag' +
+            (isQuad && !special ? ' quad' : '') +
+            tierClass +
+            ritualBestClass +
+            specialClass;
           label.style.left = left + 'px';
           label.style.top = (bottomY - tagH) + 'px';
           label.style.width = width + 'px';
-          label.textContent = formatStackPrice(item.totalChaosValue, divineRate, isQuad);
+          label.textContent = formatStackPrice(item.totalChaosValue, divineRate, isQuad && !special);
           frag.appendChild(label);
         }
 

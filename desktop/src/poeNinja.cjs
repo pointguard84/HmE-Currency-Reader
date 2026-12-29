@@ -1,6 +1,6 @@
 'use strict';
 
-const POE_NINJA_USER_AGENT = 'ExileLens-PoE2-Desktop/2.17.0 (+https://poe.ninja/poe2)';
+const POE_NINJA_USER_AGENT = 'ExileLens-PoE2-Desktop/2.18.0 (+https://poe.ninja/poe2)';
 const TRUSTED_ICON_HOSTS = new Set(['assets.poe.ninja', 'web.poecdn.com', 'poe.ninja']);
 const ALLOWED_LEAGUE_RE = /^[a-zA-Z0-9 _'-]{1,64}$/;
 const ALLOWED_CATEGORY_RE = /^[a-zA-Z0-9_-]{2,48}$/;
@@ -67,14 +67,79 @@ const FUTURE_LEAGUE_EXCHANGE_PROBES = [
   'Charms',
 ];
 
-/** Active poe.ninja PoE2 Stash Item overview categories (Flasks, Charms, Jewels, Tablets) */
+/** Active poe.ninja PoE2 Stash Item overview categories (Flasks, Charms, Jewels, Tablets & ALL Uniques) */
 const STASH_ITEM_CATEGORIES = [
   { type: 'UniqueFlasks', tabId: 'flask', subTab: 'Unique Flasks', aspect: 'tall' },
   { type: 'UniqueCharms', tabId: 'flask', subTab: 'Charms', aspect: 'square' },
   { type: 'UniqueJewels', tabId: 'stash', subTab: 'Unique Jewels', aspect: 'square' },
   { type: 'UniqueTablets', tabId: 'fragments', subTab: 'Tablets', aspect: 'square' },
   { type: 'PrecursorTablets', tabId: 'fragments', subTab: 'Tablets', aspect: 'square' },
+  { type: 'UniqueAccessories', tabId: 'stash', subTab: 'Unique Accessories', aspect: 'auto' },
+  { type: 'UniqueArmours', tabId: 'stash', subTab: 'Unique Armours', aspect: 'auto' },
+  { type: 'UniqueWeapons', tabId: 'stash', subTab: 'Unique Weapons', aspect: 'auto' },
 ];
+
+/**
+ * Decodes PoE2 inventory grid dimensions { w, h } embedded in web.poecdn.com/gen/image/<b64>/...
+ * URLs so 2x1 Belts (Headhunter, Mageblood), 2x3 Body Armours, 2x4 2H Weapons, 1x3/1x4 Wands,
+ * 2x2 Helmets/Gloves/Boots, and 1x1 Rings/Amulets map into exact aspect-matched template buckets.
+ */
+function parsePoecdnGridDims(iconUrl, fallbackAspect = 'square') {
+  const defaultAspect = fallbackAspect && fallbackAspect !== 'auto' ? fallbackAspect : 'square';
+  if (!iconUrl || typeof iconUrl !== 'string') {
+    return { gridW: 1, gridH: defaultAspect === 'tall' ? 2 : 1, aspect: defaultAspect };
+  }
+  const m = iconUrl.match(/\/gen\/image\/([A-Za-z0-9+/=_-]{8,})\//);
+  if (m) {
+    try {
+      const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+      const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+      const raw = Buffer.from(b64 + pad, 'base64').toString('utf8');
+      const parsed = JSON.parse(raw);
+      const meta = Array.isArray(parsed) && parsed.length >= 3 && typeof parsed[2] === 'object' ? parsed[2] : null;
+      const w = Number(meta?.w);
+      const h = Number(meta?.h);
+      if (Number.isInteger(w) && Number.isInteger(h) && w >= 1 && w <= 2 && h >= 1 && h <= 4) {
+        let aspect = 'square';
+        if (w === 2 && h === 1) aspect = 'wide';
+        else if (w === 1 && h === 2) aspect = 'tall';
+        else if (w === 1 && h >= 3) aspect = 'tallNarrow';
+        else if (w === 2 && h === 3) aspect = 'tall2x3';
+        else if (w === 2 && h >= 4) aspect = 'tall2x4';
+        else aspect = 'square'; // 1x1 or 2x2
+        return { gridW: w, gridH: h, aspect };
+      }
+    } catch {
+      // Fall through to default aspect
+    }
+  }
+  return { gridW: 1, gridH: defaultAspect === 'tall' ? 2 : 1, aspect: defaultAspect };
+}
+
+const SPECIAL_BASE_PREFIX_RE = /\b(runemastered|runeforged|desecrated|foulborn)\b/i;
+
+/**
+ * Decides whether a candidate poe.ninja stash overview entry should replace an existing entry
+ * sharing the same normalized item name (e.g. standard "Tabula Rasa Garment" vs rare
+ * "Tabula Rasa Runeforged Garment" outlier listings).
+ */
+function shouldReplaceStashEntry(existing, candidate) {
+  if (!existing) return true;
+  if (!candidate) return false;
+  const exCorrupted = Boolean(existing.corrupted);
+  const caCorrupted = Boolean(candidate.corrupted);
+  if (exCorrupted !== caCorrupted) return !caCorrupted;
+
+  const exSpecial = SPECIAL_BASE_PREFIX_RE.test(String(existing.baseType || ''));
+  const caSpecial = SPECIAL_BASE_PREFIX_RE.test(String(candidate.baseType || ''));
+  if (exSpecial !== caSpecial) return !caSpecial;
+
+  const exCount = Number(existing.listingCount) || 0;
+  const caCount = Number(candidate.listingCount) || 0;
+  if (caCount !== exCount) return caCount > exCount;
+
+  return false;
+}
 
 function normalizeKey(name) {
   return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -137,6 +202,9 @@ function mapCategoryToTabId(category, itemName = '') {
   if (c === 'uniqueflasks' || c === 'flasks') return { tabId: 'flask', subTab: 'Unique Flasks' };
   if (c === 'uniquecharms' || c === 'charms') return { tabId: 'flask', subTab: 'Charms' };
   if (c === 'uniquejewels' || c === 'jewels') return { tabId: 'stash', subTab: 'Unique Jewels' };
+  if (c === 'uniqueaccessories') return { tabId: 'stash', subTab: 'Unique Accessories' };
+  if (c === 'uniquearmours') return { tabId: 'stash', subTab: 'Unique Armours' };
+  if (c === 'uniqueweapons') return { tabId: 'stash', subTab: 'Unique Weapons' };
 
   // Fallback heuristics for dynamically discovered future-league items
   if (n.includes('flask')) return { tabId: 'flask', subTab: 'Unique Flasks' };
@@ -270,7 +338,15 @@ function parseStashItemOverview(payload, descriptor, fallbackDivineToChaos = 1) 
         ? line.primaryValue
         : null;
     if (!name || rawVal === null) continue;
-    // Prefer non-corrupted / base listing when duplicates share name
+    const iconUrl = sanitizeIconUrl(line.icon);
+    const dims =
+      descriptor.aspect === 'auto'
+        ? parsePoecdnGridDims(iconUrl, 'square')
+        : {
+            gridW: 1,
+            gridH: descriptor.aspect === 'tall' ? 2 : 1,
+            aspect: descriptor.aspect || 'square',
+          };
     const chaosValue = Number((rawVal * primaryToChaos).toFixed(4));
     entries.push({
       id: String(line.detailsId || line.itemId || normalizeKey(name)),
@@ -278,10 +354,14 @@ function parseStashItemOverview(payload, descriptor, fallbackDivineToChaos = 1) 
       category: descriptor.type,
       tabId: descriptor.tabId,
       subTab: descriptor.subTab,
-      aspect: descriptor.aspect || 'square',
+      aspect: dims.aspect,
+      gridW: dims.gridW,
+      gridH: dims.gridH,
+      baseType: typeof line.baseType === 'string' ? line.baseType : '',
+      listingCount: Number(line.count) || Number(line.listingCount) || 0,
       chaosValue,
       divineValue: Number((chaosValue / Math.max(1, divineToChaos)).toFixed(4)),
-      iconUrl: sanitizeIconUrl(line.icon),
+      iconUrl,
       change7d: Number((line.sparkLine?.totalChange || 0).toFixed(1)),
       corrupted: Boolean(line.corrupted),
     });
@@ -343,7 +423,7 @@ async function fetchPoeNinjaSnapshot(leagueOverride = null, options = {}) {
     }
   }
 
-  // 3. Fetch Stash Item Overviews (UniqueFlasks, UniqueCharms, UniqueJewels)
+  // 3. Fetch Stash Item Overviews (UniqueFlasks, UniqueCharms, UniqueJewels, Tablets & ALL Uniques)
   const stashResults = await Promise.allSettled(
     STASH_ITEM_CATEGORIES.map(async (desc) => {
       const url = `https://poe.ninja/poe2/api/economy/stash/current/item/overview?league=${encodeURIComponent(
@@ -359,8 +439,7 @@ async function fetchPoeNinjaSnapshot(leagueOverride = null, options = {}) {
       activeCategories.push(r.value.desc.type);
       for (const e of r.value.parsed.entries) {
         const key = normalizeKey(e.name);
-        // Do not overwrite higher-priority non-corrupted listing with corrupted duplicate
-        if (prices[key] && !prices[key].corrupted && e.corrupted) continue;
+        if (prices[key] && !shouldReplaceStashEntry(prices[key], e)) continue;
         prices[key] = e;
       }
     }
@@ -414,6 +493,8 @@ module.exports = {
   STASH_ITEM_CATEGORIES,
   normalizeKey,
   sanitizeIconUrl,
+  parsePoecdnGridDims,
+  shouldReplaceStashEntry,
   mapCategoryToTabId,
   selectActiveLeague,
   parseOverview,

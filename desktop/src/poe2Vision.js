@@ -1,30 +1,34 @@
 /**
- * ExileLens — 100% Local PoE2 Stash Vision Engine (Electron Renderer).
+ * ExileLens — 100% Local PoE2 Stash & Ritual Vision Engine (Electron Renderer).
  * Delegates all geometry, slot detection, row-baseline alignment & tab classification
  * directly to window.ExileLensVisionCore (zero duplicated code).
  *
  * Ultra-fast 2-stage coarse-to-fine matcher:
  * - Zero-allocation inner foreground cosine similarity (eliminates GC pauses)
- * - +/-1px translational fine alignment on top-18 shortlist (snaps thin Omens/Runes/Fragments)
+ * - 7 exact aspect-matched template buckets (1x1 square, 2x2 square2x2, 2x1 wide Belts,
+ *   1x2 tall Flasks, 1x3/1x4 tallNarrow Wands, 2x3 Body Armours, 2x4 2H Weapons)
+ * - Full-icon unmasked matching for unstacked Ritual Omens & Uniques + crimson de-tint pass
+ * - +/-1px translational fine alignment on top shortlist (snaps thin Omens/Runes/Fragments/Uniques)
  * - Cooperative yields every 4 slots so Chromium never stalls input/compositing
- * - Works uniformly across ALL 11 Special Tabs + Sub-Tabs + Normal 12x12 + Quad 24x24
- *   (any item placed in ANY stash tab is recognized against the full poe.ninja catalog)
  */
 window.ExileLensVision = (() => {
   const SQ_SIZE = 24;
-  const TALL_W = 18;
-  const TALL_H = 32;
 
-  // Mask for standard square slots (excludes top-left stack digits & bottom-right Roman II/III)
+  // Mask for standard Stash square slots (excludes top-left stack digits & bottom-right Roman II/III)
   const SQ_MASK_STD = [];
   const SQ_COORDS_STD = [];
   // Mask for small Quad Tab slots (stack digits cover a wider fraction of top-left corner)
   const SQ_MASK_QUAD = [];
   const SQ_COORDS_QUAD = [];
+  // Full-icon mask for unstacked Ritual Omens & 1x1 / 2x2 Uniques (uses 100% of icon art!)
+  const SQ_MASK_FULL = [];
+  const SQ_COORDS_FULL = [];
   for (let y = 1; y < SQ_SIZE - 1; y++) {
     for (let x = 1; x < SQ_SIZE - 1; x++) {
-      if (x >= 16 && y >= 16) continue; // Roman numeral II / III corner
       const k = (y * SQ_SIZE + x) * 4;
+      SQ_MASK_FULL.push(k);
+      SQ_COORDS_FULL.push([x, y]);
+      if (x >= 16 && y >= 16) continue; // Roman numeral II / III corner
       if (!(x < 15 && y < 9)) {
         SQ_MASK_STD.push(k);
         SQ_COORDS_STD.push([x, y]);
@@ -36,19 +40,29 @@ window.ExileLensVision = (() => {
     }
   }
 
-  // Mask for 1x2 tall Flask slots (no stack counts on flasks)
-  const TALL_MASK = [];
-  const TALL_COORDS = [];
-  for (let y = 1; y < TALL_H - 1; y++) {
-    for (let x = 1; x < TALL_W - 1; x++) {
-      TALL_MASK.push((y * TALL_W + x) * 4);
-      TALL_COORDS.push([x, y]);
+  function buildRectMask(w, h) {
+    const mask = [];
+    const coords = [];
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        mask.push((y * w + x) * 4);
+        coords.push([x, y]);
+      }
     }
+    return { w, h, mask, coords };
   }
 
+  // Aspect-matched template specs for all non-square PoE2 item shapes
+  const RECT_SPECS = {
+    wide: buildRectMask(34, 18),       // 2x1 Belts (Headhunter, Mageblood, etc.)
+    tall: buildRectMask(18, 32),       // 1x2 Flasks & 1x2 Weapons
+    tallNarrow: buildRectMask(14, 34), // 1x3 & 1x4 Wands, Sceptres, Daggers
+    tall2x3: buildRectMask(20, 30),    // 2x3 Body Armours, Medium Shields/Weapons
+    tall2x4: buildRectMask(18, 34),    // 2x4 Two-Handed Weapons, Bows, Staves
+  };
+
   let cachedKey = '';
-  let cachedSquareTemplates = [];
-  let cachedTallTemplates = [];
+  let cachedBuckets = null;
   let loadingPromise = null;
 
   // Persistent reusable canvases eliminate per-scan DOM allocations & GC churn
@@ -56,8 +70,7 @@ window.ExileLensVision = (() => {
   let sharedWorkCtx = null;
   let sharedSqCanvas = null;
   let sharedSqCtx = null;
-  let sharedTallCanvas = null;
-  let sharedTallCtx = null;
+  const sharedRectCtxs = {};
 
   function getSharedWorkCanvas(width, height) {
     if (!sharedWorkCanvas) {
@@ -71,20 +84,25 @@ window.ExileLensVision = (() => {
     return { canvas: sharedWorkCanvas, ctx: sharedWorkCtx };
   }
 
-  function getSharedSlotCanvases() {
+  function getSharedSqCtx() {
     if (!sharedSqCanvas) {
       sharedSqCanvas = document.createElement('canvas');
       sharedSqCanvas.width = SQ_SIZE;
       sharedSqCanvas.height = SQ_SIZE;
       sharedSqCtx = sharedSqCanvas.getContext('2d', { willReadFrequently: true });
     }
-    if (!sharedTallCanvas) {
-      sharedTallCanvas = document.createElement('canvas');
-      sharedTallCanvas.width = TALL_W;
-      sharedTallCanvas.height = TALL_H;
-      sharedTallCtx = sharedTallCanvas.getContext('2d', { willReadFrequently: true });
+    return sharedSqCtx;
+  }
+
+  function getSharedRectCtx(shapeKey) {
+    if (!sharedRectCtxs[shapeKey]) {
+      const spec = RECT_SPECS[shapeKey];
+      const c = document.createElement('canvas');
+      c.width = spec.w;
+      c.height = spec.h;
+      sharedRectCtxs[shapeKey] = c.getContext('2d', { willReadFrequently: true });
     }
-    return { sqCtx: sharedSqCtx, tallCtx: sharedTallCtx };
+    return sharedRectCtxs[shapeKey];
   }
 
   function core() {
@@ -143,13 +161,37 @@ window.ExileLensVision = (() => {
     return dot / Math.sqrt(normSq);
   }
 
+  /**
+   * Neutralizes PoE2 Ritual's red "cannot afford" overlay tint on crimson Ritual slots
+   * (e.g. Headhunter, Mageblood, expensive >1d Omens) so both RGB template vectors and
+   * foreground chromaticity match the true poe.ninja icon artwork cleanly.
+   */
+  function deTintCrimsonSlotRgba(sd) {
+    const out = new Uint8ClampedArray(sd.length);
+    for (let i = 0; i < sd.length; i += 4) {
+      const r = sd[i];
+      const g = sd[i + 1];
+      const b = sd[i + 2];
+      // Replace dark crimson slot background with neutral PoE2 indigo slot background
+      if (r >= g + 10 && r >= b + 10 && r <= 125 && g <= 48 && b <= 48) {
+        out[i] = 11;
+        out[i + 1] = 15;
+        out[i + 2] = 32;
+      } else {
+        // Gently pull back excess red tint on foreground art while restoring green/blue contrast
+        const excessR = Math.max(0, r - Math.max(g, b));
+        out[i] = Math.max(0, Math.min(255, Math.round(r - excessR * 0.38)));
+        out[i + 1] = Math.max(0, Math.min(255, Math.round(g * 1.18)));
+        out[i + 2] = Math.max(0, Math.min(255, Math.round(b * 1.24)));
+      }
+      out[i + 3] = 255;
+    }
+    return out;
+  }
+
   let sharedOcrCanvas = null;
   let sharedOcrCtx = null;
 
-  /**
-   * Produces a 4x/5x upscaled black-on-white PNG crop from a tight binary digit mask
-   * for rare low-confidence OCR fallback cases (reuses persistent canvas).
-   */
   function renderDigitMaskDataUrl(mask, maskW, maskH, isSmall) {
     if (!mask || maskW <= 0 || maskH <= 0) return null;
     const scale = isSmall ? 5 : 4;
@@ -187,6 +229,38 @@ window.ExileLensVision = (() => {
     );
   }
 
+  function resolveTemplateBucket(entries, img) {
+    const first = entries[0] || {};
+    const explicit = entries.find((e) => e.aspect && e.aspect !== 'auto')?.aspect || first.aspect || '';
+    const gw = Number(first.gridW) || 0;
+    const gh = Number(first.gridH) || 0;
+    if (explicit === 'wide' || (gw === 2 && gh === 1)) return 'wide';
+    if (explicit === 'tallNarrow' || (gw === 1 && gh >= 3)) return 'tallNarrow';
+    if (explicit === 'tall2x3' || (gw === 2 && gh === 3)) return 'tall2x3';
+    if (explicit === 'tall2x4' || (gw === 2 && gh >= 4)) return 'tall2x4';
+    if (explicit === 'tall' || (gw === 1 && gh === 2)) return 'tall';
+    if (gw === 2 && gh === 2) return 'square2x2';
+
+    const nw = Math.max(1, img.naturalWidth || 1);
+    const nh = Math.max(1, img.naturalHeight || 1);
+    const ar = nw / nh;
+    if (ar >= 1.55) return 'wide';
+    if (ar <= 0.42) return 'tallNarrow';
+    if (ar <= 0.60) return 'tall';
+    if (ar <= 0.78) return 'tall2x3';
+    return 'square';
+  }
+
+  function categoryPriority(entries) {
+    const cat = String(entries?.[0]?.category || '').toLowerCase();
+    if (cat === 'currency') return 0;
+    if (cat === 'ritual' || cat === 'omens') return 1;
+    if (cat === 'uniqueaccessories') return 2;
+    if (cat === 'fragments' || cat === 'breach' || cat === 'delirium' || cat === 'essences') return 3;
+    if (cat === 'uniquearmours' || cat === 'uniqueweapons') return 5;
+    return 4;
+  }
+
   async function ensureTemplates(priceCache, api, onProgress) {
     const vc = core();
     const prices = priceCache?.prices || {};
@@ -197,26 +271,35 @@ window.ExileLensVision = (() => {
       byUrl.get(entry.iconUrl).push(entry);
     }
 
-    const key = `${priceCache?.league || ''}:${byUrl.size}:v214`;
-    if (cachedKey === key && (cachedSquareTemplates.length > 0 || cachedTallTemplates.length > 0)) {
-      return { square: cachedSquareTemplates, tall: cachedTallTemplates };
+    const key = `${priceCache?.league || ''}:${byUrl.size}:v218`;
+    if (cachedKey === key && cachedBuckets && cachedBuckets.totalCount > 0) {
+      return cachedBuckets;
     }
     if (loadingPromise) return loadingPromise;
 
     loadingPromise = (async () => {
       try {
-        const groups = Array.from(byUrl.entries());
-        const squareOut = [];
-        const tallOut = [];
+        const groups = Array.from(byUrl.entries()).sort(
+          (a, b) => categoryPriority(a[1]) - categoryPriority(b[1])
+        );
+        const buckets = {
+          square: [],
+          square2x2: [],
+          wide: [],
+          tall: [],
+          tallNarrow: [],
+          tall2x3: [],
+          tall2x4: [],
+          totalCount: 0,
+        };
         let failedCount = 0;
 
-        const { sqCtx, tallCtx } = getSharedSlotCanvases();
+        const sqCtx = getSharedSqCtx();
+        const batchSize = 24;
 
-        const batchSize = 16;
         for (let i = 0; i < groups.length; i += batchSize) {
           const slice = groups.slice(i, i + batchSize);
           const dataUrls = await Promise.all(slice.map(([url]) => api.fetchIconDataUrl(url)));
-          // Decode all 16 icons in parallel (3-5x faster cold-start prewarm)
           const decodedImgs = await Promise.all(
             dataUrls.map((d) => (d ? loadImg(d).catch(() => null) : Promise.resolve(null)))
           );
@@ -226,51 +309,22 @@ window.ExileLensVision = (() => {
               failedCount++;
               continue;
             }
+            const url = slice[j][0];
             const entries = slice[j][1];
             try {
-              const isTallIcon =
-                entries.some((e) => e.aspect === 'tall') ||
-                img.naturalHeight / Math.max(1, img.naturalWidth) >= 1.45;
+              const bucketName = resolveTemplateBucket(entries, img);
               const isStackable = entries.some((e) =>
                 vc.isCategoryCompatibleWithStackCount(e.category, 2, true)
               );
+              const isOmen = entries.some(
+                (e) =>
+                  String(e.category || '').toLowerCase() === 'ritual' ||
+                  String(e.category || '').toLowerCase() === 'omens' ||
+                  String(e.name || '').toLowerCase().startsWith('omen of ')
+              );
+              const primaryCategory = String(entries[0]?.category || '');
 
-              if (isTallIcon) {
-                const sc = Math.min(
-                  (TALL_W - 2) / Math.max(1, img.naturalWidth),
-                  (TALL_H - 2) / Math.max(1, img.naturalHeight)
-                );
-                const dw = img.naturalWidth * sc;
-                const dh = img.naturalHeight * sc;
-                const dx = (TALL_W - dw) / 2;
-                const dy = (TALL_H - dh) / 2;
-
-                tallCtx.clearRect(0, 0, TALL_W, TALL_H);
-                tallCtx.drawImage(img, dx, dy, dw, dh);
-                const alphaData = tallCtx.getImageData(0, 0, TALL_W, TALL_H).data;
-                const fgOffsets = [];
-                for (const k of TALL_MASK) {
-                  if (alphaData[k + 3] >= 100) fgOffsets.push(k);
-                }
-                if (fgOffsets.length < 14) continue;
-
-                tallCtx.fillStyle = '#0B0F20';
-                tallCtx.fillRect(0, 0, TALL_W, TALL_H);
-                tallCtx.drawImage(img, dx, dy, dw, dh);
-                const compData = tallCtx.getImageData(0, 0, TALL_W, TALL_H).data;
-
-                tallOut.push({
-                  url: slice[j][0],
-                  entries,
-                  tabId: entries[0]?.tabId || 'flask',
-                  isStackable,
-                  fgOffsets: new Int32Array(fgOffsets),
-                  fgVec: vc.buildNormalizedRgbVector(compData, fgOffsets),
-                  fullVec: vc.buildNormalizedRgbVector(compData, TALL_MASK),
-                  gradVec: vc.buildNormalizedGradientVector(compData, TALL_W, TALL_H, TALL_COORDS, 0, 0),
-                  colorSig: vc.computeForegroundColorSignature(compData, fgOffsets, 0),
-                });
-              } else {
+              if (bucketName === 'square' || bucketName === 'square2x2') {
                 const sc = Math.min(
                   (SQ_SIZE - 2) / Math.max(1, img.naturalWidth),
                   (SQ_SIZE - 2) / Math.max(1, img.naturalHeight)
@@ -284,54 +338,110 @@ window.ExileLensVision = (() => {
                 sqCtx.drawImage(img, dx, dy, dw, dh);
                 const alphaData = sqCtx.getImageData(0, 0, SQ_SIZE, SQ_SIZE).data;
 
+                const fgFull = [];
+                for (const k of SQ_MASK_FULL) {
+                  if (alphaData[k + 3] >= 100) fgFull.push(k);
+                }
+                if (fgFull.length < 10) continue;
+
                 const fgStd = [];
                 for (const k of SQ_MASK_STD) {
                   if (alphaData[k + 3] >= 110) fgStd.push(k);
                 }
-                if (fgStd.length < 10) continue;
+                const effectiveStd = fgStd.length >= 10 ? fgStd : fgFull;
 
                 const fgQuad = [];
                 for (const k of SQ_MASK_QUAD) {
                   if (alphaData[k + 3] >= 110) fgQuad.push(k);
                 }
-                const effectiveQuad = fgQuad.length >= 10 ? fgQuad : fgStd;
+                const effectiveQuad = fgQuad.length >= 10 ? fgQuad : effectiveStd;
 
                 sqCtx.fillStyle = '#0B0F20';
                 sqCtx.fillRect(0, 0, SQ_SIZE, SQ_SIZE);
                 sqCtx.drawImage(img, dx, dy, dw, dh);
                 const compData = sqCtx.getImageData(0, 0, SQ_SIZE, SQ_SIZE).data;
 
-                squareOut.push({
-                  url: slice[j][0],
+                const tplObj = {
+                  url,
                   entries,
                   tabId: entries[0]?.tabId || 'stash',
+                  category: primaryCategory,
                   isStackable,
-                  fgStd: new Int32Array(fgStd),
-                  fgVecStd: vc.buildNormalizedRgbVector(compData, fgStd),
+                  isOmen,
+                  fgStd: new Int32Array(effectiveStd),
+                  fgVecStd: vc.buildNormalizedRgbVector(compData, effectiveStd),
                   fullVecStd: vc.buildNormalizedRgbVector(compData, SQ_MASK_STD),
                   gradVecStd: vc.buildNormalizedGradientVector(compData, SQ_SIZE, SQ_SIZE, SQ_COORDS_STD, 0, 0),
-                  colorSigStd: vc.computeForegroundColorSignature(compData, fgStd, 0),
+                  colorSigStd: vc.computeForegroundColorSignature(compData, effectiveStd, 0),
                   fgQuad: new Int32Array(effectiveQuad),
                   fgVecQuad: vc.buildNormalizedRgbVector(compData, effectiveQuad),
                   fullVecQuad: vc.buildNormalizedRgbVector(compData, SQ_MASK_QUAD),
                   gradVecQuad: vc.buildNormalizedGradientVector(compData, SQ_SIZE, SQ_SIZE, SQ_COORDS_QUAD, 0, 0),
                   colorSigQuad: vc.computeForegroundColorSignature(compData, effectiveQuad, 0),
+                  fgFull: new Int32Array(fgFull),
+                  fgVecFull: vc.buildNormalizedRgbVector(compData, fgFull),
+                  fullVecFull: vc.buildNormalizedRgbVector(compData, SQ_MASK_FULL),
+                  gradVecFull: vc.buildNormalizedGradientVector(compData, SQ_SIZE, SQ_SIZE, SQ_COORDS_FULL, 0, 0),
+                  colorSigFull: vc.computeForegroundColorSignature(compData, fgFull, 0),
+                };
+
+                buckets[bucketName].push(tplObj);
+                // Keep 2x2 icons out of 1x1 Stash square matching to preserve 100% Stash precision,
+                // while square2x2 matches all 2x2 Ritual/Stash armor slots cleanly!
+                buckets.totalCount++;
+              } else {
+                const spec = RECT_SPECS[bucketName];
+                const rCtx = getSharedRectCtx(bucketName);
+                const sc = Math.min(
+                  (spec.w - 2) / Math.max(1, img.naturalWidth),
+                  (spec.h - 2) / Math.max(1, img.naturalHeight)
+                );
+                const dw = img.naturalWidth * sc;
+                const dh = img.naturalHeight * sc;
+                const dx = (spec.w - dw) / 2;
+                const dy = (spec.h - dh) / 2;
+
+                rCtx.clearRect(0, 0, spec.w, spec.h);
+                rCtx.drawImage(img, dx, dy, dw, dh);
+                const alphaData = rCtx.getImageData(0, 0, spec.w, spec.h).data;
+                const fgOffsets = [];
+                for (const k of spec.mask) {
+                  if (alphaData[k + 3] >= 95) fgOffsets.push(k);
+                }
+                if (fgOffsets.length < 12) continue;
+
+                rCtx.fillStyle = '#0B0F20';
+                rCtx.fillRect(0, 0, spec.w, spec.h);
+                rCtx.drawImage(img, dx, dy, dw, dh);
+                const compData = rCtx.getImageData(0, 0, spec.w, spec.h).data;
+
+                buckets[bucketName].push({
+                  url,
+                  entries,
+                  tabId: entries[0]?.tabId || 'stash',
+                  category: primaryCategory,
+                  isStackable,
+                  isOmen,
+                  fgOffsets: new Int32Array(fgOffsets),
+                  fgVec: vc.buildNormalizedRgbVector(compData, fgOffsets),
+                  fullVec: vc.buildNormalizedRgbVector(compData, spec.mask),
+                  gradVec: vc.buildNormalizedGradientVector(compData, spec.w, spec.h, spec.coords, 0, 0),
+                  colorSig: vc.computeForegroundColorSignature(compData, fgOffsets, 0),
                 });
+                buckets.totalCount++;
               }
             } catch {
               failedCount++;
             }
           }
           if (onProgress) onProgress(Math.min(groups.length, i + batchSize), groups.length);
-          // Yield every 4 batches so icon prewarming never stalls UI or game input
-          if ((i / batchSize) % 4 === 3) await yieldToBrowser();
+          if ((i / batchSize) % 3 === 2) await yieldToBrowser();
         }
 
         const loadedRatio = groups.length > 0 ? (groups.length - failedCount) / groups.length : 0;
         cachedKey = loadedRatio >= 0.95 ? key : '';
-        cachedSquareTemplates = squareOut;
-        cachedTallTemplates = tallOut;
-        return { square: squareOut, tall: tallOut };
+        cachedBuckets = buckets;
+        return buckets;
       } finally {
         loadingPromise = null;
       }
@@ -341,14 +451,146 @@ window.ExileLensVision = (() => {
   }
 
   /**
-   * Scans a canvas/image source (HTMLImageElement, HTMLCanvasElement, or dataUrl)
-   * without blocking the browser main thread.
+   * Matches a rectangular multi-cell slot ('wide', 'tall', 'tallNarrow', 'tall2x3', 'tall2x4')
+   * against its exact aspect-matched template bucket, including optional crimson de-tint pass
+   * and +/-1px translational fine alignment.
    */
-  async function scanRoiImageLocally(imageOrDataUrl, roi, priceCache, activeTabId, api) {
+  function matchRectSlot(canvas, box, shapeKey, bucket, isStackedSlot, vc) {
+    if (!bucket || bucket.length === 0) return [];
+    const spec = RECT_SPECS[shapeKey];
+    const rCtx = getSharedRectCtx(shapeKey);
+    const pads = [0.02, 0.06];
+    const samples = [];
+
+    for (const pFrac of pads) {
+      const padX = Math.max(1, Math.round(box.w * pFrac));
+      const padY = Math.max(1, Math.round(box.h * pFrac));
+      rCtx.clearRect(0, 0, spec.w, spec.h);
+      rCtx.drawImage(
+        canvas,
+        box.x + padX,
+        box.y + padY,
+        Math.max(1, box.w - padX * 2),
+        Math.max(1, box.h - padY * 2),
+        0,
+        0,
+        spec.w,
+        spec.h
+      );
+      const rawSd = rCtx.getImageData(0, 0, spec.w, spec.h).data;
+      const variants = box.slotTint === 'crimson' ? [rawSd, deTintCrimsonSlotRgba(rawSd)] : [rawSd];
+      for (const sd of variants) {
+        samples.push({
+          sd,
+          fullVec: vc.buildNormalizedRgbVector(sd, spec.mask),
+          gradVecs: [vc.buildNormalizedGradientVector(sd, spec.w, spec.h, spec.coords, 0, 0)],
+        });
+      }
+    }
+
+    const rowBytes = spec.w * 4;
+    const shiftSpecs = [
+      [0, 0, 0],
+      [-1, 0, -4],
+      [1, 0, 4],
+      [0, -1, -rowBytes],
+      [0, 1, rowBytes],
+    ];
+
+    const shortlist = [];
+    for (let t = 0; t < bucket.length; t++) {
+      const tpl = bucket[t];
+      if (isStackedSlot && !tpl.isStackable) continue;
+      let maxFull = -2;
+      for (let s = 0; s < samples.length; s++) {
+        const fs = vc.dotProduct(samples[s].fullVec, tpl.fullVec);
+        if (fs > maxFull) maxFull = fs;
+      }
+      if (maxFull >= 0.12) shortlist.push({ tpl, maxFull });
+    }
+    shortlist.sort((a, b) => b.maxFull - a.maxFull);
+    const finePool = shortlist.length > 18 ? shortlist.slice(0, 18) : shortlist;
+
+    const scored = [];
+    for (let f = 0; f < finePool.length; f++) {
+      const tpl = finePool[f].tpl;
+      let bestCand = null;
+      for (let s = 0; s < samples.length; s++) {
+        const sample = samples[s];
+        const fullScore = vc.dotProduct(sample.fullVec, tpl.fullVec);
+        if (fullScore < 0.10) continue;
+        let bestFg = fgCosineSim(sample.sd, tpl.fgOffsets, tpl.fgVec, 0);
+        let bestShiftBytes = 0;
+        if (bestFg >= 0.22) {
+          for (let sh = 1; sh < shiftSpecs.length; sh++) {
+            const sb = shiftSpecs[sh][2];
+            const sfg = fgCosineSim(sample.sd, tpl.fgOffsets, tpl.fgVec, sb);
+            if (sfg > bestFg) {
+              bestFg = sfg;
+              bestShiftBytes = sb;
+            }
+          }
+        }
+        let bestGrad = vc.dotProduct(sample.gradVecs[0], tpl.gradVec);
+        if (bestFg >= 0.22) {
+          for (let sh = 1; sh < shiftSpecs.length; sh++) {
+            let gv = sample.gradVecs[sh];
+            if (!gv) {
+              gv = vc.buildNormalizedGradientVector(
+                sample.sd,
+                spec.w,
+                spec.h,
+                spec.coords,
+                shiftSpecs[sh][0],
+                shiftSpecs[sh][1]
+              );
+              sample.gradVecs[sh] = gv;
+            }
+            const gs = vc.dotProduct(gv, tpl.gradVec);
+            if (gs > bestGrad) bestGrad = gs;
+          }
+        }
+        const score = 0.44 * bestFg + 0.36 * fullScore + 0.20 * bestGrad;
+        if (!bestCand || score > bestCand.score) {
+          bestCand = {
+            tpl,
+            score,
+            fgScore: bestFg,
+            fullScore,
+            gradScore: bestGrad,
+            sampleSd: sample.sd,
+            bestShiftBytes,
+          };
+        }
+      }
+      if (bestCand && bestCand.score > 0.20) {
+        scored.push(bestCand);
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, 4).map((c) => ({
+      tpl: c.tpl,
+      score: c.score,
+      fgScore: c.fgScore,
+      fullScore: c.fullScore,
+      gradScore: c.gradScore,
+      slotColorSig: vc.computeForegroundColorSignature(c.sampleSd, c.tpl.fgOffsets, c.bestShiftBytes),
+      tplColorSig: c.tpl.colorSig,
+    }));
+  }
+
+  /**
+   * Scans a canvas/image source (HTMLImageElement, HTMLCanvasElement, {rgba,width,height}, or dataUrl)
+   * without blocking the browser main thread.
+   * Supports `options = { mode: 'stash' | 'ritual', preDetected }`.
+   */
+  async function scanRoiImageLocally(imageOrDataUrl, roi, priceCache, activeTabId, api, options = {}) {
     const vc = core();
     const t0 = performance.now();
+    const mode = options?.mode === 'ritual' ? 'ritual' : 'stash';
     const templates = await ensureTemplates(priceCache, api);
-    if (templates.square.length === 0 && templates.tall.length === 0) {
+    if (!templates || templates.totalCount === 0) {
       return { ok: false, error: 'Keine poe.ninja Item-Icons geladen. Bitte Preise aktualisieren.' };
     }
 
@@ -369,7 +611,6 @@ window.ExileLensVision = (() => {
       W = imageOrDataUrl.width;
       H = imageOrDataUrl.height;
       rgba = imageOrDataUrl.rgba;
-      // Defer putImageData until after slot detection & optional HDR recovery -> zero wasted copies!
       canvasNeedsPutRgba = true;
     } else {
       canvas = imageOrDataUrl;
@@ -379,26 +620,32 @@ window.ExileLensVision = (() => {
     }
 
     await yieldToBrowser();
-    const detection = vc.detectOccupiedSlotsFromRgba(rgba, W, H);
+    const detection =
+      options?.preDetected && Array.isArray(options.preDetected.slots)
+        ? options.preDetected
+        : mode === 'ritual'
+          ? vc.detectRitualSlotsFromRgba(rgba, W, H)
+          : vc.detectOccupiedSlotsFromRgba(rgba, W, H);
+
     if (detection.recoveredRgba && detection.recoveredRgba.length === rgba.length) {
-      // Switch working RGBA to recovered sRGB so template matching, Roman numeral stroke
-      // detection, AND digit recognition all see true sRGB contrast with a single canvas write!
       rgba = detection.recoveredRgba;
       canvasNeedsPutRgba = true;
     }
     const boxes = detection.slots;
-    const templatesLoadedCount = templates.square.length + templates.tall.length;
+    const templatesLoadedCount = templates.totalCount;
     if (boxes.length === 0) {
-      const emptyGridKind = vc.detectEmptyGridStashFromRgba(rgba, W, H);
+      const emptyGridKind = mode === 'ritual' ? null : vc.detectEmptyGridStashFromRgba(rgba, W, H);
       return {
         ok: true,
-        detectedTabId: emptyGridKind ? 'stash' : activeTabId,
+        detectedTabId: mode === 'ritual' ? 'ritual' : emptyGridKind ? 'stash' : activeTabId,
         detectedSubTab:
-          emptyGridKind === 'quad'
-            ? 'Quad 24×24'
-            : emptyGridKind === 'normal'
-              ? 'Normal 12×12'
-              : 'Standard',
+          mode === 'ritual'
+            ? 'Ritual Altar'
+            : emptyGridKind === 'quad'
+              ? 'Quad 24×24'
+              : emptyGridKind === 'normal'
+                ? 'Normal 12×12'
+                : 'Standard',
         isQuadTab: emptyGridKind === 'quad',
         emptyGridKind,
         items: [],
@@ -409,11 +656,13 @@ window.ExileLensVision = (() => {
         captureHeight: H,
         durationMs: Math.round(performance.now() - t0),
         message:
-          emptyGridKind === 'quad'
-            ? 'Leerer Quad-Stash-Tab erkannt — gespeicherte Quad-Items bereinigt.'
-            : emptyGridKind === 'normal'
-              ? 'Leerer Normal-Stash-Tab erkannt — gespeicherte Tab-Items bereinigt.'
-              : 'Keine belegten PoE2-Stash-Slots im gewählten Bereich erkannt.',
+          mode === 'ritual'
+            ? 'Keine belegten Ritual-Slots erkannt.'
+            : emptyGridKind === 'quad'
+              ? 'Leerer Quad-Stash-Tab erkannt — gespeicherte Quad-Items bereinigt.'
+              : emptyGridKind === 'normal'
+                ? 'Leerer Normal-Stash-Tab erkannt — gespeicherte Tab-Items bereinigt.'
+                : 'Keine belegten PoE2-Stash-Slots im gewählten Bereich erkannt.',
       };
     }
 
@@ -423,9 +672,7 @@ window.ExileLensVision = (() => {
       canvas = work.canvas;
     }
 
-    const { sqCtx, tallCtx } = getSharedSlotCanvases();
-
-    // +/- 1px shifts in SQ_SIZE RGBA buffer for fine alignment of thin icons & spatial gradients
+    const sqCtx = getSharedSqCtx();
     const SQ_ROW_BYTES = SQ_SIZE * 4;
     const FINE_SHIFT_SPECS = [
       [0, 0, 0],
@@ -436,66 +683,33 @@ window.ExileLensVision = (() => {
     ];
     const detectionPass = detection.detectionPass || '1-indigo';
 
-    // Pass 1: Score every occupied slot against the ENTIRE unified poe.ninja catalog
     const slotCandidates = [];
     for (let i = 0; i < boxes.length; i++) {
       if (i > 0 && i % 4 === 0) await yieldToBrowser();
       const box = boxes[i];
 
-      // Read stack count BEFORE finalizing candidates so non-stackable categories
-      // (LineageSupportGems, UniqueJewels, UniqueFlasks, etc.) can NEVER match a stacked slot (>= 2)!
-      const recognized = vc.recognizeStackCountFromRgba(rgba, W, H, box);
+      const isRectShape = Boolean(RECT_SPECS[box.shape]);
+      const recognized = isRectShape
+        ? { hasDigits: false, quantity: 1 }
+        : vc.recognizeStackCountFromRgba(rgba, W, H, box);
       const quantity = recognized.hasDigits && recognized.quantity >= 1 ? recognized.quantity : 1;
       const isStackedSlot = Boolean(recognized.hasDigits && quantity >= 2);
 
-      if (box.shape === 'tall' && templates.tall.length > 0) {
-        const padX = Math.max(1, Math.round(box.w * 0.03));
-        const padY = Math.max(1, Math.round(box.h * 0.03));
-        tallCtx.clearRect(0, 0, TALL_W, TALL_H);
-        tallCtx.drawImage(
-          canvas,
-          box.x + padX,
-          box.y + padY,
-          Math.max(1, box.w - padX * 2),
-          Math.max(1, box.h - padY * 2),
-          0,
-          0,
-          TALL_W,
-          TALL_H
-        );
-        const sd = tallCtx.getImageData(0, 0, TALL_W, TALL_H).data;
-        const slotFullVec = vc.buildNormalizedRgbVector(sd, TALL_MASK);
-        const slotGradVec = vc.buildNormalizedGradientVector(sd, TALL_W, TALL_H, TALL_COORDS, 0, 0);
-        const scored = [];
-        for (const tpl of templates.tall) {
-          if (isStackedSlot && !tpl.isStackable) continue;
-          const fullScore = vc.dotProduct(slotFullVec, tpl.fullVec);
-          if (fullScore < 0.14) continue;
-          const fgScore = fgCosineSim(sd, tpl.fgOffsets, tpl.fgVec, 0);
-          const gradScore = vc.dotProduct(slotGradVec, tpl.gradVec);
-          const score = 0.44 * fgScore + 0.36 * fullScore + 0.20 * gradScore;
-          if (score > 0.22) {
-            scored.push({
-              tpl,
-              score,
-              fgScore,
-              fullScore,
-              gradScore,
-              slotColorSig: vc.computeForegroundColorSignature(sd, tpl.fgOffsets, 0),
-              tplColorSig: tpl.colorSig,
-            });
-          }
-        }
-        scored.sort((a, b) => b.score - a.score);
-        slotCandidates.push({ box, recognized, quantity, top: scored.slice(0, 4) });
+      if (isRectShape) {
+        const bucket = templates[box.shape] || [];
+        const top = matchRectSlot(canvas, box, box.shape, bucket, isStackedSlot, vc);
+        slotCandidates.push({ box, recognized, quantity, top });
       } else {
-        // Sample tight (2%) and framed (7%) crops to handle both full-bleed Special slots & inset General/Stash slots
+        const useQuadMask = Boolean(box.isSmallQuad);
+        // In Ritual, unstacked 1x1 Omens / Rings / Amulets & 2x2 Helmets/Gloves/Boots use the FULL
+        // unmasked icon canvas (recovers ~40% of icon detail previously hidden by stack-digit masks!)
+        const useFullMask = !useQuadMask && mode === 'ritual' && (!isStackedSlot || box.isLarge2x2);
+        const mask = useQuadMask ? SQ_MASK_QUAD : useFullMask ? SQ_MASK_FULL : SQ_MASK_STD;
+        const coords = useQuadMask ? SQ_COORDS_QUAD : useFullMask ? SQ_COORDS_FULL : SQ_COORDS_STD;
         const pads = box.isSmallQuad
           ? [Math.round(box.w * 0.02)]
           : [Math.round(box.w * 0.02), Math.round(box.w * 0.07)];
-        const useQuadMask = box.isSmallQuad;
-        const mask = useQuadMask ? SQ_MASK_QUAD : SQ_MASK_STD;
-        const coords = useQuadMask ? SQ_COORDS_QUAD : SQ_COORDS_STD;
+
         const samples = [];
         for (const pad of pads) {
           sqCtx.clearRect(0, 0, SQ_SIZE, SQ_SIZE);
@@ -510,53 +724,62 @@ window.ExileLensVision = (() => {
             SQ_SIZE,
             SQ_SIZE
           );
-          const sd = sqCtx.getImageData(0, 0, SQ_SIZE, SQ_SIZE).data;
-          // Lazy shifted gradient cache: compute only base (0,0) initially; +/-1px shifts
-          // are allocated on demand ONLY when a candidate reaches bestFg >= 0.24 (cuts CPU 60-80%)!
-          const gradVecs = [vc.buildNormalizedGradientVector(sd, SQ_SIZE, SQ_SIZE, coords, 0, 0)];
-          samples.push({ sd, fullVec: vc.buildNormalizedRgbVector(sd, mask), gradVecs, coords });
+          const rawSd = sqCtx.getImageData(0, 0, SQ_SIZE, SQ_SIZE).data;
+          const variants =
+            mode === 'ritual' && box.slotTint === 'crimson'
+              ? [rawSd, deTintCrimsonSlotRgba(rawSd)]
+              : [rawSd];
+          for (const sd of variants) {
+            const gradVecs = [vc.buildNormalizedGradientVector(sd, SQ_SIZE, SQ_SIZE, coords, 0, 0)];
+            samples.push({ sd, fullVec: vc.buildNormalizedRgbVector(sd, mask), gradVecs, coords });
+          }
         }
 
-        // Stage 1: Ultra-fast coarse full-vector filter over ALL templates (zero allocations!)
+        // Route 2x2 Ritual slots to the dedicated 2x2 Unique Armour/Shield/Helm bucket first
+        const sqTpls =
+          mode === 'ritual' && box.isLarge2x2 && templates.square2x2.length > 0
+            ? templates.square2x2
+            : templates.square;
+
         const shortlist = [];
-        const sqTpls = templates.square;
         for (let t = 0; t < sqTpls.length; t++) {
           const tpl = sqTpls[t];
           if (isStackedSlot && !tpl.isStackable) continue;
-          const tplFull = useQuadMask ? tpl.fullVecQuad : tpl.fullVecStd;
+          const tplFull = useQuadMask
+            ? tpl.fullVecQuad
+            : useFullMask
+              ? tpl.fullVecFull
+              : tpl.fullVecStd;
           let maxFull = -2;
           for (let sIdx = 0; sIdx < samples.length; sIdx++) {
             const fs = vc.dotProduct(samples[sIdx].fullVec, tplFull);
             if (fs > maxFull) maxFull = fs;
           }
-          if (maxFull >= 0.14) {
+          if (maxFull >= 0.13) {
             shortlist.push({ tpl, maxFull });
           }
         }
 
-        // Keep top 20 coarse candidates for Stage 2 fine alignment + spatial edge-gradient correlation
         shortlist.sort((a, b) => b.maxFull - a.maxFull);
-        const finePool = shortlist.length > 20 ? shortlist.slice(0, 20) : shortlist;
+        const finePool = shortlist.length > 22 ? shortlist.slice(0, 22) : shortlist;
 
-        // Stage 2: Exact zero-allocation foreground correlation + +/-1px translational & edge-gradient alignment
         const scored = [];
         for (let f = 0; f < finePool.length; f++) {
           const tpl = finePool[f].tpl;
-          const tplFgOffsets = useQuadMask ? tpl.fgQuad : tpl.fgStd;
-          const tplFgVec = useQuadMask ? tpl.fgVecQuad : tpl.fgVecStd;
-          const tplFull = useQuadMask ? tpl.fullVecQuad : tpl.fullVecStd;
-          const tplGrad = useQuadMask ? tpl.gradVecQuad : tpl.gradVecStd;
-          const tplColorSig = useQuadMask ? tpl.colorSigQuad : tpl.colorSigStd;
+          const tplFgOffsets = useQuadMask ? tpl.fgQuad : useFullMask ? tpl.fgFull : tpl.fgStd;
+          const tplFgVec = useQuadMask ? tpl.fgVecQuad : useFullMask ? tpl.fgVecFull : tpl.fgVecStd;
+          const tplFull = useQuadMask ? tpl.fullVecQuad : useFullMask ? tpl.fullVecFull : tpl.fullVecStd;
+          const tplGrad = useQuadMask ? tpl.gradVecQuad : useFullMask ? tpl.gradVecFull : tpl.gradVecStd;
+          const tplColorSig = useQuadMask ? tpl.colorSigQuad : useFullMask ? tpl.colorSigFull : tpl.colorSigStd;
 
           let bestCand = null;
           for (let sIdx = 0; sIdx < samples.length; sIdx++) {
             const sample = samples[sIdx];
             const fullScore = vc.dotProduct(sample.fullVec, tplFull);
-            if (fullScore < 0.12) continue;
+            if (fullScore < 0.11) continue;
             let bestFg = fgCosineSim(sample.sd, tplFgOffsets, tplFgVec, 0);
             let bestShiftBytes = 0;
-            // Try +/-1px shifts on promising candidates to lock thin glowing icons (Omens, Runes, Fragments)
-            if (bestFg >= 0.24 && !useQuadMask) {
+            if (bestFg >= 0.22 && !useQuadMask) {
               for (let sh = 1; sh < FINE_SHIFT_SPECS.length; sh++) {
                 const sb = FINE_SHIFT_SPECS[sh][2];
                 const sfg = fgCosineSim(sample.sd, tplFgOffsets, tplFgVec, sb);
@@ -567,7 +790,7 @@ window.ExileLensVision = (() => {
               }
             }
             let bestGrad = vc.dotProduct(sample.gradVecs[0], tplGrad);
-            if (!useQuadMask && bestFg >= 0.24) {
+            if (!useQuadMask && bestFg >= 0.22) {
               for (let sh = 1; sh < FINE_SHIFT_SPECS.length; sh++) {
                 let gv = sample.gradVecs[sh];
                 if (!gv) {
@@ -601,7 +824,7 @@ window.ExileLensVision = (() => {
               };
             }
           }
-          if (bestCand && bestCand.score > 0.22) {
+          if (bestCand && bestCand.score > 0.20) {
             scored.push(bestCand);
           }
         }
@@ -619,11 +842,9 @@ window.ExileLensVision = (() => {
       }
     }
 
-    // Determine dominant Special Tab ONLY from color-verified, edge-verified high-confidence slots.
-    // This gives a gentle tiebreaker to break near-ties (e.g. Ritual Omens or Currency vs Runes)
-    // without EVER polluting consensus with false matches or blocking real foreign items.
+    // Special Tab consensus applies ONLY in Stash mode (Ritual windows are intentionally mixed!)
     let consensusTabId = null;
-    if (!detection.isGridStash && !detection.isQuadTab && slotCandidates.length >= 3) {
+    if (mode !== 'ritual' && !detection.isGridStash && !detection.isQuadTab && slotCandidates.length >= 3) {
       const highVotes = new Map();
       let highTotal = 0;
       for (const sc of slotCandidates) {
@@ -659,9 +880,6 @@ window.ExileLensVision = (() => {
       const { box, recognized, quantity, top } = slotCandidates[i];
       if (!top || top.length === 0) continue;
 
-      // Apply gentle consensus tiebreaker ONLY to pick between already-close candidates on a Special Tab.
-      // CRITICAL: rawMargin is ALWAYS computed from unboosted true visual scores so consensus can NEVER
-      // manufacture fake margin to rescue an unlisted/noise item!
       let ranked = top;
       if (consensusTabId && top.length > 1) {
         ranked = top
@@ -680,7 +898,6 @@ window.ExileLensVision = (() => {
       }
 
       const best = ranked[0];
-      // True runner-up margin is computed against the highest-scoring OTHER candidate using raw scores
       let secondRawScore = -1;
       let secondCandidate = null;
       for (let rIdx = 0; rIdx < top.length; rIdx++) {
@@ -696,8 +913,23 @@ window.ExileLensVision = (() => {
       const sameTabRunnerUp = Boolean(
         matchesConsensusTab && secondCandidate && secondCandidate.tpl.tabId === consensusTabId
       );
+      const sameCategoryRunnerUp = Boolean(
+        secondCandidate &&
+          best.tpl.category &&
+          secondCandidate.tpl.category === best.tpl.category
+      );
+      const isMultiCellUnique =
+        box.shape === 'wide' ||
+        box.shape === 'tall' ||
+        box.shape === 'tallNarrow' ||
+        box.shape === 'tall2x3' ||
+        box.shape === 'tall2x4' ||
+        Boolean(box.isLarge2x2);
+      const isRitualOmen = Boolean(mode === 'ritual' && best.tpl.isOmen);
 
       const colorEval = vc.evaluateColorCompatibility(best.slotColorSig, best.tplColorSig, {
+        mode,
+        slotTint: box.slotTint || 'indigo',
         detectionPass,
         rawScore,
         gradScore: best.gradScore,
@@ -705,6 +937,8 @@ window.ExileLensVision = (() => {
       });
 
       const gate = vc.evaluateTemplateMatchConfidence({
+        mode,
+        slotTint: box.slotTint || 'indigo',
         fgScore: best.fgScore,
         fullScore: best.fullScore,
         gradScore: best.gradScore,
@@ -714,13 +948,19 @@ window.ExileLensVision = (() => {
         colorCompatible: colorEval.compatible,
         isSmallQuad: box.isSmallQuad,
         isTall: box.shape === 'tall',
+        isMultiCellUnique,
+        isRitualOmen,
         matchesConsensusTab,
         sameTabRunnerUp,
+        sameCategoryRunnerUp,
         detectionPass,
       });
       if (!gate.accepted) continue;
 
-      const strokes = box.shape === 'tall' ? 0 : vc.detectBottomRightRomanStrokes(rgba, W, H, box);
+      const strokes =
+        box.shape !== 'square' || box.isLarge2x2
+          ? 0
+          : vc.detectBottomRightRomanStrokes(rgba, W, H, box);
       const entry = vc.resolveTieredItemEntry(best.tpl.entries, strokes);
       if (!entry) continue;
       if (!vc.isCategoryCompatibleWithStackCount(entry.category, quantity, recognized.hasDigits)) {
@@ -745,24 +985,16 @@ window.ExileLensVision = (() => {
       const unitDivine = Number((unitChaos / divRate).toFixed(4));
       const totalDivine = Number((totalChaos / divRate).toFixed(4));
 
-      matchedBoxes.push({
-        x: box.x,
-        y: box.y,
-        w: box.w,
-        h: box.h,
-        shape: box.shape,
-        isLarge2x2: Boolean(box.isLarge2x2),
-        matchedIdx: idx,
-      });
-      matched.push({
+      const matchedItem = {
         slotId: `local-slot-${idx}`,
         name: entry.name,
         category: entry.category,
         tabId: entry.tabId || 'stash',
         subTab: entry.subTab || 'Standard',
         shape: box.shape,
+        slotTint: box.slotTint || 'indigo',
         isLarge2x2: Boolean(box.isLarge2x2),
-        isSmallQuad: box.isSmallQuad,
+        isSmallQuad: Boolean(box.isSmallQuad),
         quantity,
         unitChaosValue: unitChaos,
         totalChaosValue: totalChaos,
@@ -780,11 +1012,26 @@ window.ExileLensVision = (() => {
         screenW: Math.max(18, Math.round((box.w / W) * roi.width)),
         screenH: Math.max(18, Math.round((box.h / H) * roi.height)),
         screenBottomY: Math.round(roi.y + ((box.y + box.h) / H) * roi.height),
+      };
+      matchedItem.specialHighlight =
+        typeof vc.classifySpecialItemHighlight === 'function'
+          ? vc.classifySpecialItemHighlight(matchedItem, divRate)
+          : null;
+
+      matchedBoxes.push({
+        x: box.x,
+        y: box.y,
+        w: box.w,
+        h: box.h,
+        shape: box.shape,
+        isLarge2x2: Boolean(box.isLarge2x2),
+        matchedIdx: idx,
       });
+      matched.push(matchedItem);
     }
 
-    // Align baselines strictly across REAL matched items so every row forms ONE straight horizontal bottom line
-    if (matchedBoxes.length > 0) {
+    // Align baselines on Stash rows (in Ritual, multi-cell Uniques have mixed heights 1x1..2x4 so keep exact slot edges!)
+    if (mode !== 'ritual' && matchedBoxes.length > 0) {
       vc.alignSlotRowBaselines(matchedBoxes, detection.unitSlotPx);
       for (const mb of matchedBoxes) {
         const target = matched[mb.matchedIdx];
@@ -804,13 +1051,20 @@ window.ExileLensVision = (() => {
           target.quantity = row.quantity;
           target.totalChaosValue = Number((target.unitChaosValue * row.quantity).toFixed(2));
           target.totalDivineValue = Number((target.totalChaosValue / divRate).toFixed(4));
+          target.specialHighlight =
+            typeof vc.classifySpecialItemHighlight === 'function'
+              ? vc.classifySpecialItemHighlight(target, divRate)
+              : null;
         }
       }
     }
 
-    const classified = vc.classifyDetectedTab(matched, detection, activeTabId);
+    const classified =
+      mode === 'ritual'
+        ? { tabId: 'ritual', subTabKey: 'Ritual Altar' }
+        : vc.classifyDetectedTab(matched, detection, activeTabId);
     const emptyGridKind =
-      matched.length === 0 ? vc.detectEmptyGridStashFromRgba(rgba, W, H) : null;
+      mode !== 'ritual' && matched.length === 0 ? vc.detectEmptyGridStashFromRgba(rgba, W, H) : null;
 
     return {
       ok: true,
@@ -821,7 +1075,7 @@ window.ExileLensVision = (() => {
           : matched.length === 0 && emptyGridKind === 'normal'
             ? 'Normal 12×12'
             : classified.subTabKey,
-      isQuadTab: matched.length === 0 ? emptyGridKind === 'quad' : detection.isQuadTab,
+      isQuadTab: mode === 'ritual' ? false : matched.length === 0 ? emptyGridKind === 'quad' : detection.isQuadTab,
       emptyGridKind,
       items: matched,
       detectedSlotsCount: boxes.length,

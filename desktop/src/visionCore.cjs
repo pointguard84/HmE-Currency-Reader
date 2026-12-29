@@ -108,6 +108,57 @@
   }
 
   /**
+   * Detects PoE2 Ritual Altar unaffordable-item dark crimson/burgundy slot background
+   * (#1E0507 .. #78171C) — used for expensive Omens (>1d), Headhunter, Mageblood, etc.
+   * whenever the player does not yet have enough Tribute to buy them.
+   */
+  function isRitualCrimsonSlotBg(r, g, b) {
+    return (
+      r >= g + 10 &&
+      r >= b + 10 &&
+      r >= g * 1.48 &&
+      r >= b * 1.48 &&
+      r >= 20 &&
+      r <= 148 &&
+      g <= 54 &&
+      b <= 54
+    );
+  }
+
+  /**
+   * Detects HDR linear-gamma darkened Ritual crimson slot interiors (gamma ~1.8..2.4).
+   */
+  function isRitualLinearDarkCrimsonBg(r, g, b) {
+    return (
+      r >= 4 &&
+      r <= 44 &&
+      g <= 14 &&
+      b <= 14 &&
+      r >= g + 3 &&
+      r >= b + 3 &&
+      r >= g * 1.85 &&
+      r >= b * 1.85
+    );
+  }
+
+  /**
+   * Detects PoE2 Ritual Altar deferred-item dark amber/gold slot background.
+   */
+  function isRitualDeferredSlotBg(r, g, b) {
+    return (
+      r >= 24 &&
+      r <= 135 &&
+      g >= 16 &&
+      g <= 105 &&
+      b <= 42 &&
+      r >= b + 14 &&
+      g >= b + 8 &&
+      r >= g &&
+      r <= g * 1.95
+    );
+  }
+
+  /**
    * Splits a contiguous rectangular occupied region into individual grid cells,
    * handling both 12x12 Standard Tabs and 24x24 Quad Stash Tabs.
    */
@@ -988,6 +1039,325 @@
   }
 
   /**
+   * Splits a fused multi-slot Ritual tint blob ONLY along genuine continuous dark border/gap
+   * seams between neighboring Ritual slots, while leaving genuine multi-cell Uniques intact
+   * (2x1 Headhunter/Mageblood belts, 2x3 Body Armours, 2x4 Weapons, 1x3/1x4 Wands, 2x2 Helms).
+   */
+  function splitRitualBoxByDarkSeams(rgba, width, height, box, unitPx, depth = 0) {
+    if (depth >= 4 || !box || unitPx < 16) return [box];
+    const minSub = Math.max(18, Math.round(unitPx * 0.72));
+
+    function findBestSeam(axis) {
+      const len = axis === 'x' ? box.w : box.h;
+      const crossLen = axis === 'x' ? box.h : box.w;
+      if (len < Math.round(unitPx * 1.72) || crossLen < 16) return -1;
+
+      const margin = Math.max(minSub, Math.round(unitPx * 0.78));
+      let bestPos = -1;
+      let bestScore = -1;
+      for (let off = margin; off <= len - margin; off++) {
+        let darkCount = 0;
+        let samples = 0;
+        const step = Math.max(1, Math.floor(crossLen / 48));
+        for (let c = 2; c < crossLen - 2; c += step) {
+          const px = axis === 'x' ? box.x + off : box.x + c;
+          const py = axis === 'x' ? box.y + c : box.y + off;
+          if (px < 0 || px >= width || py < 0 || py >= height) continue;
+          const k = (py * width + px) * 4;
+          const lum = (rgba[k] * 77 + rgba[k + 1] * 150 + rgba[k + 2] * 29) >> 8;
+          samples++;
+          if (lum <= 24) darkCount++;
+        }
+        if (samples < 8) continue;
+        const darkRatio = darkCount / samples;
+        // Require a crisp continuous dark border seam (>= 82% dark along full cross-section)
+        // so bright Belt/Armour/Weapon art is NEVER sliced!
+        if (darkRatio >= 0.82) {
+          const gridMod = (off % unitPx) / unitPx;
+          const gridBonus = gridMod <= 0.22 || gridMod >= 0.78 ? 0.12 : 0;
+          const score = darkRatio + gridBonus;
+          if (score > bestScore) {
+            bestScore = score;
+            bestPos = off;
+          }
+        }
+      }
+      return bestPos;
+    }
+
+    const xSeam = findBestSeam('x');
+    if (xSeam > 0) {
+      const left = { ...box, w: xSeam };
+      const right = { ...box, x: box.x + xSeam, w: box.w - xSeam };
+      return [
+        ...splitRitualBoxByDarkSeams(rgba, width, height, left, unitPx, depth + 1),
+        ...splitRitualBoxByDarkSeams(rgba, width, height, right, unitPx, depth + 1),
+      ];
+    }
+
+    const ySeam = findBestSeam('y');
+    if (ySeam > 0) {
+      const top = { ...box, h: ySeam };
+      const bot = { ...box, y: box.y + ySeam, h: box.h - ySeam };
+      return [
+        ...splitRitualBoxByDarkSeams(rgba, width, height, top, unitPx, depth + 1),
+        ...splitRitualBoxByDarkSeams(rgba, width, height, bot, unitPx, depth + 1),
+      ];
+    }
+
+    return [box];
+  }
+
+  /**
+   * Classifies a Ritual slot's exact PoE2 item shape without chopping multi-cell Uniques.
+   */
+  function classifyRitualSlotShape(w, h, unitPx) {
+    const ar = w / Math.max(1, h);
+    const wu = w / Math.max(1, unitPx);
+    const hu = h / Math.max(1, unitPx);
+
+    // 2x1 Wide Belt (Headhunter, Mageblood, etc.)
+    if (ar >= 1.52 && ar <= 2.65 && wu >= 1.45 && wu <= 2.75 && hu >= 0.65 && hu <= 1.45) {
+      return { shape: 'wide', isLarge2x2: false };
+    }
+    // 1x1 Square (Omen, Currency, Ring, Amulet, Jewel, Fragment) OR 2x2 Square (Helmet, Gloves, Boots, Shield)
+    if (ar >= 0.72 && ar <= 1.38 && wu >= 0.65 && wu <= 2.65 && hu >= 0.65 && hu <= 2.65) {
+      const isLarge2x2 = wu >= 1.50 && hu >= 1.50;
+      return { shape: 'square', isLarge2x2 };
+    }
+    // 2x4 Two-Handed Weapon (Bow, Staff, Greatclub, Greatsword, Crossbow)
+    if (ar >= 0.38 && ar <= 0.64 && wu >= 1.45 && wu <= 2.65 && hu >= 3.20 && hu <= 4.75) {
+      return { shape: 'tall2x4', isLarge2x2: false };
+    }
+    // 2x3 Body Armour / Medium Shield / Weapon
+    if (ar >= 0.54 && ar <= 0.80 && wu >= 1.45 && wu <= 2.65 && hu >= 2.35 && hu < 3.45) {
+      return { shape: 'tall2x3', isLarge2x2: false };
+    }
+    // 1x3 or 1x4 Narrow Weapon (Wand, Sceptre, Dagger, Quiver)
+    if (ar >= 0.19 && ar <= 0.46 && wu >= 0.65 && wu <= 1.45 && hu >= 2.40 && hu <= 4.75) {
+      return { shape: 'tallNarrow', isLarge2x2: false };
+    }
+    // 1x2 Tall Flask / 1x2 Weapon
+    if (ar >= 0.38 && ar <= 0.66 && wu >= 0.65 && wu <= 1.45 && hu >= 1.50 && hu <= 2.55) {
+      return { shape: 'tall', isLarge2x2: false };
+    }
+    return null;
+  }
+
+  /**
+   * Extracts occupied PoE2 Ritual Altar slots for a specific slot-background tint
+   * ('indigo' affordable, 'crimson' unaffordable, or 'amber' deferred).
+   */
+  function extractRitualSlotsForTint(rgba, width, height, bgPredicate, slotTint) {
+    const mask = new Uint8Array(width * height);
+    let maskHits = 0;
+    for (let i = 0; i < width * height; i++) {
+      const k = i * 4;
+      if (bgPredicate(rgba[k], rgba[k + 1], rgba[k + 2])) {
+        mask[i] = 1;
+        maskHits++;
+      }
+    }
+    if (maskHits < 120) return [];
+
+    const visited = new Uint8Array(width * height);
+    const queue = new Int32Array(width * height);
+    const rawBoxes = [];
+    const minDim = Math.max(18, Math.floor(Math.min(width, height) * 0.045));
+
+    for (let y = 1; y < height - 1; y++) {
+      const rowOff = y * width;
+      for (let x = 1; x < width - 1; x++) {
+        const start = rowOff + x;
+        if (!mask[start] || visited[start]) continue;
+        visited[start] = 1;
+        let head = 0;
+        let tail = 0;
+        queue[tail++] = start;
+        let minX = x, maxX = x, minY = y, maxY = y, area = 0;
+
+        while (head < tail) {
+          const cur = queue[head++];
+          const cx = cur % width;
+          const cy = (cur - cx) / width;
+          area++;
+          if (cx < minX) minX = cx;
+          if (cx > maxX) maxX = cx;
+          if (cy < minY) minY = cy;
+          if (cy > maxY) maxY = cy;
+
+          if (cx > 0 && mask[cur - 1] && !visited[cur - 1]) { visited[cur - 1] = 1; queue[tail++] = cur - 1; }
+          if (cx + 1 < width && mask[cur + 1] && !visited[cur + 1]) { visited[cur + 1] = 1; queue[tail++] = cur + 1; }
+          if (cy > 0 && mask[cur - width] && !visited[cur - width]) { visited[cur - width] = 1; queue[tail++] = cur - width; }
+          if (cy + 1 < height && mask[cur + width] && !visited[cur + width]) { visited[cur + width] = 1; queue[tail++] = cur + width; }
+        }
+
+        const bw = maxX - minX + 1;
+        const bh = maxY - minY + 1;
+        if (bw < minDim || bh < minDim) continue;
+        if (bw > width * 0.72 || bh > height * 0.85) continue;
+        const bgRatio = area / Math.max(1, bw * bh);
+        // Occupied slots have art in center so bgRatio is typically 0.14..0.88
+        if (bgRatio < 0.10 || bgRatio > 0.96) continue;
+        rawBoxes.push({ x: minX, y: minY, w: bw, h: bh, bgRatio, slotTint });
+      }
+    }
+
+    if (rawBoxes.length === 0) return [];
+
+    // Estimate 1x1 Ritual grid unit size from near-square small boxes (or fallback to width / 9.5)
+    const sqSides = [];
+    const maxSingle = Math.min(130, width * 0.19);
+    for (const b of rawBoxes) {
+      const ar = b.w / Math.max(1, b.h);
+      if (ar >= 0.78 && ar <= 1.28 && b.w >= minDim && b.w <= maxSingle) {
+        sqSides.push((b.w + b.h) / 2);
+      }
+    }
+    sqSides.sort((a, b) => a - b);
+    const estUnit =
+      sqSides.length >= 2
+        ? sqSides[Math.floor(sqSides.length * 0.35)]
+        : sqSides.length === 1
+          ? sqSides[0]
+          : Math.max(26, Math.min(110, Math.round(width / 9.5)));
+
+    const splitBoxes = [];
+    for (const b of rawBoxes) {
+      const parts = splitRitualBoxByDarkSeams(rgba, width, height, b, estUnit, 0);
+      for (const p of parts) {
+        if (p.w < minDim || p.h < minDim) continue;
+        const cls = classifyRitualSlotShape(p.w, p.h, estUnit);
+        if (!cls) continue;
+        if (!hasBrightArtInRgba(rgba, width, height, p)) continue;
+        splitBoxes.push({
+          x: p.x,
+          y: p.y,
+          w: p.w,
+          h: p.h,
+          shape: cls.shape,
+          isLarge2x2: cls.isLarge2x2,
+          isSmallQuad: false,
+          slotTint,
+        });
+      }
+    }
+    return splitBoxes;
+  }
+
+  /**
+   * Dedicated PoE2 Ritual Altar Favours slot detector.
+   * Simultaneously detects:
+   * - Affordable blue/indigo slots
+   * - Unaffordable dark crimson/red slots (critical for expensive Omens > 1d, Headhunter, Mageblood!)
+   * - Deferred amber/gold slots
+   * While preserving ALL multi-cell Unique shapes intact (2x1 Belts, 2x3 Body Armours, 2x4 Weapons,
+   * 1x3/1x4 Wands, 2x2 Helmets/Gloves/Boots, 1x2 Flasks, 1x1 Omens/Rings/Currency) and supporting
+   * Windows 11 HDR linear-to-sRGB recovery.
+   */
+  function detectRitualSlotsFromRgba(rgba, width, height) {
+    if (!rgba || width < 64 || height < 64) {
+      return {
+        slots: [],
+        unitSlotPx: 48,
+        isQuadTab: false,
+        isGridStash: false,
+        detectionPass: 'ritual-empty',
+      };
+    }
+
+    let workRgba = rgba;
+    let recoveredRgba = null;
+    let recoveredTransfer = null;
+
+    // Count linear HDR indigo + crimson pixels for automatic HDR sRGB lift
+    let linearHits = 0;
+    let srgbHits = 0;
+    const step = Math.max(1, Math.floor((width * height) / 14000));
+    for (let i = 0; i < width * height; i += step) {
+      const k = i * 4;
+      const r = rgba[k], g = rgba[k + 1], b = rgba[k + 2];
+      if (isPoe2OccupiedSlotBg(r, g, b) || isRitualCrimsonSlotBg(r, g, b)) srgbHits++;
+      else if (isLinearDarkenedIndigoBg(r, g, b) || isRitualLinearDarkCrimsonBg(r, g, b)) linearHits++;
+    }
+
+    const blackFloor = estimateBlackFloorLum(rgba, width, height);
+    const shouldRecover =
+      (srgbHits < 25 && linearHits >= 35) ||
+      (blackFloor <= 6 && linearHits >= 120 && linearHits > srgbHits * 0.45);
+    if (shouldRecover) {
+      recoveredRgba = applyLinearToSrgbLut(rgba);
+      workRgba = recoveredRgba;
+      recoveredTransfer = 'linear-to-srgb';
+    }
+
+    const indigoSlots = extractRitualSlotsForTint(workRgba, width, height, isPoe2OccupiedSlotBg, 'indigo');
+    const crimsonSlots = extractRitualSlotsForTint(workRgba, width, height, isRitualCrimsonSlotBg, 'crimson');
+    const amberSlots = extractRitualSlotsForTint(workRgba, width, height, isRitualDeferredSlotBg, 'amber');
+
+    let combined = [...indigoSlots, ...crimsonSlots, ...amberSlots];
+    let passName = recoveredRgba ? 'ritual-linear-srgb-recovered' : 'ritual-multi-tint';
+
+    if (combined.length === 0) {
+      const relaxed = extractRitualSlotsForTint(workRgba, width, height, isRelaxedOccupiedSlotBg, 'indigo');
+      if (relaxed.length > 0) {
+        combined = relaxed;
+        passName = 'ritual-relaxed-tint';
+      }
+    }
+
+    // Deduplicate overlapping boxes across tint passes (prefer indigo > crimson > amber, or larger area)
+    const tintPriority = { indigo: 3, crimson: 2, amber: 1 };
+    combined.sort((a, b) => {
+      const areaDiff = b.w * b.h - a.w * a.h;
+      if (Math.abs(areaDiff) > 64) return areaDiff;
+      return (tintPriority[b.slotTint] || 0) - (tintPriority[a.slotTint] || 0);
+    });
+
+    const deduped = [];
+    for (const box of combined) {
+      let overlaps = false;
+      for (const kept of deduped) {
+        const ix0 = Math.max(box.x, kept.x);
+        const iy0 = Math.max(box.y, kept.y);
+        const ix1 = Math.min(box.x + box.w, kept.x + kept.w);
+        const iy1 = Math.min(box.y + box.h, kept.y + kept.h);
+        if (ix1 > ix0 && iy1 > iy0) {
+          const inter = (ix1 - ix0) * (iy1 - iy0);
+          const minArea = Math.min(box.w * box.h, kept.w * kept.h);
+          if (inter / Math.max(1, minArea) >= 0.42) {
+            overlaps = true;
+            break;
+          }
+        }
+      }
+      if (!overlaps) deduped.push(box);
+    }
+
+    // Sort top-to-bottom, left-to-right for deterministic scan ordering
+    deduped.sort((a, b) => (Math.abs(a.y - b.y) > 14 ? a.y - b.y : a.x - b.x));
+
+    const sqSizes = deduped
+      .filter((s) => s.shape === 'square' && !s.isLarge2x2)
+      .map((s) => (s.w + s.h) / 2)
+      .sort((a, b) => a - b);
+    const unitSlotPx =
+      sqSizes.length > 0
+        ? Math.round(sqSizes[Math.floor(sqSizes.length / 2)])
+        : Math.max(28, Math.min(96, Math.round(width / 9.5)));
+
+    return {
+      slots: deduped,
+      unitSlotPx,
+      isQuadTab: false,
+      isGridStash: false,
+      detectionPass: passName,
+      recoveredTransfer,
+      recoveredRgba,
+    };
+  }
+
+  /**
    * Ultra-fast 1 Hz check on a tiny screen thumbnail (e.g. 320x180) to determine whether
    * a PoE2 Stash Tab panel (Special, Normal 12x12, or Quad 24x24, full or empty) is currently open
    * inside the configured ROI. Also resilient to screen-dimming overlays (e.g. Windows Snipping Tool).
@@ -1011,6 +1381,8 @@
     let veryBrightPx = 0;
     let srgbIndigoPx = 0;
     let linearIndigoPx = 0;
+    let ritualCrimsonPx = 0;
+    let ritualAmberPx = 0;
     let darkSlotInteriorPx = 0;
     let midStonePx = 0;
     let subtleEdgePx = 0;
@@ -1047,6 +1419,8 @@
         if (lum >= 195) veryBrightPx++;
         if (isPoe2OccupiedSlotBg(r, g, b)) srgbIndigoPx++;
         else if (isLinearDarkenedIndigoBg(r, g, b)) linearIndigoPx++;
+        else if (isRitualCrimsonSlotBg(r, g, b) || isRitualLinearDarkCrimsonBg(r, g, b)) ritualCrimsonPx++;
+        else if (isRitualDeferredSlotBg(r, g, b)) ritualAmberPx++;
         if (r <= 28 && g <= 30 && b <= 38) darkSlotInteriorPx++;
         if (lum >= 22 && lum <= 110) midStonePx++;
         if (prevLum >= 0 && (Math.abs(lum - prevLum) >= 2 || Math.abs(b - prevB) >= 3)) subtleEdgePx++;
@@ -1068,7 +1442,17 @@
     }
 
     if (total === 0) {
-      return { isOpen: false, isStillOpen: false, darkRatio: 0, veryBrightRatio: 1, occupiedRatio: 0, darkInteriorRatio: 0 };
+      return {
+        isOpen: false,
+        isStillOpen: false,
+        isRitualCandidate: false,
+        isRitualStillOpen: false,
+        darkRatio: 0,
+        veryBrightRatio: 1,
+        occupiedRatio: 0,
+        ritualSlotRatio: 0,
+        darkInteriorRatio: 0,
+      };
     }
 
     const meanLum = lumSum / total;
@@ -1078,6 +1462,9 @@
     const veryBrightRatio = veryBrightPx / total;
     const isLinearDarkFrame = meanLum <= 16 && bright45Ratio <= 0.14;
     const occupiedRatio = (srgbIndigoPx + (isLinearDarkFrame ? linearIndigoPx : 0)) / total;
+    const ritualSlotRatio =
+      (srgbIndigoPx + (isLinearDarkFrame ? linearIndigoPx : 0) + ritualCrimsonPx + ritualAmberPx) /
+      total;
     const darkInteriorRatio = darkSlotInteriorPx / total;
     const midStoneRatio = midStonePx / total;
     const subtleEdgeRatio = subtleEdgePx / total;
@@ -1096,7 +1483,8 @@
       darkRatio < 0.88 &&
       bright45Ratio >= 0.28 &&
       darkInteriorRatio >= 0.42 &&
-      occupiedRatio < 0.025;
+      occupiedRatio < 0.025 &&
+      ritualSlotRatio < 0.035;
 
     // Recognize Special Tabs (occupied slots or stone texture) AND empty Normal/Quad Stash grids
     // (including HDR-darkened empty grids where only subtle grid lines remain non-zero), while rejecting pure black screens.
@@ -1104,6 +1492,8 @@
       occupiedRatio >= 0.005 ||
       (darkInteriorRatio >= 0.16 && midStoneRatio >= 0.10) ||
       (darkInteriorRatio >= 0.72 && nonZeroRatio >= 0.012 && subtleEdgeRatio >= 0.012);
+
+    const hasRitualTexture = hasStashTexture || ritualSlotRatio >= 0.012;
 
     const isOpen =
       !isHdrDarkenedGameplay &&
@@ -1114,7 +1504,7 @@
       minEdgeDarkRatio >= 0.68 &&
       hasStashTexture;
 
-    // Tooltip-tolerant stay-open check: once a Stash/Ritual window is verified open, hovering over items
+    // Tooltip-tolerant stay-open check: once a Stash window is verified open, hovering over items
     // can display a large bright PoE2 item tooltip covering part of the panel and one border edge.
     const isStillOpen =
       isOpen ||
@@ -1124,26 +1514,38 @@
         borderDarkRatio >= 0.48 &&
         hasStashTexture);
 
-    // Ritual Altar Tribute window candidate (allows Ritual's dark-crimson/gold ornate border while
-    // strictly rejecting bright gameplay; always gated by full-res UI geometry + real poe.ninja item match!)
+    // Ritual Altar Tribute window candidate (recognizes indigo, crimson unaffordable & amber deferred slots
+    // while strictly rejecting bright gameplay; always gated by full-res UI geometry + real poe.ninja item match!)
     const isRitualCandidate =
       isOpen ||
       (!isHdrDarkenedGameplay &&
-        darkRatio >= 0.70 &&
-        bright100Ratio <= 0.16 &&
+        darkRatio >= 0.68 &&
+        bright100Ratio <= 0.18 &&
         veryBrightRatio <= 0.12 &&
-        borderDarkRatio >= 0.58 &&
-        hasStashTexture);
+        borderDarkRatio >= 0.56 &&
+        hasRitualTexture);
+
+    // Fast-close stay-open check for Ritual Altar windows: tolerates item hover tooltips while
+    // dropping IMMEDIATELY (< 50 ms) on tick 1 when the player closes Ritual onto maps/combat!
+    const isRitualStillOpen =
+      isRitualCandidate ||
+      (!isHdrDarkenedGameplay &&
+        darkRatio >= 0.56 &&
+        veryBrightRatio <= 0.22 &&
+        borderDarkRatio >= 0.50 &&
+        hasRitualTexture);
 
     return {
       isOpen,
       isStillOpen,
       isRitualCandidate,
+      isRitualStillOpen,
       darkRatio: Number(darkRatio.toFixed(3)),
       veryBrightRatio: Number(veryBrightRatio.toFixed(3)),
       bright45Ratio: Number(bright45Ratio.toFixed(3)),
       meanLum: Number(meanLum.toFixed(1)),
       occupiedRatio: Number(occupiedRatio.toFixed(3)),
+      ritualSlotRatio: Number(ritualSlotRatio.toFixed(3)),
       darkInteriorRatio: Number(darkInteriorRatio.toFixed(3)),
       subtleEdgeRatio: Number(subtleEdgeRatio.toFixed(3)),
       borderDarkRatio: Number(borderDarkRatio.toFixed(3)),
@@ -1882,7 +2284,8 @@
    * Because Ritual Altars are opened inside dark maps, this strictly requires:
    *  1) Dark UI panel (tolerating Ritual's dark-crimson/gold frame or open hover tooltip)
    *  2) Crisp 2D axis-aligned UI frame borders (rejecting 3D map terrain & combat particles)
-   *  3) Strict PoE2 indigo occupied item slots (never chroma-invariant 2B-bright-fallback)
+   *  3) Occupied Ritual slots across indigo (affordable), crimson (unaffordable), or amber (deferred)
+   *     tints — preserving all multi-cell Unique shapes and returning `detection` for zero-rework scan reuse!
    *  4) Always sets `needsItemMatchConfirm: true` so >= 1 real poe.ninja item MUST match
    *     before the Ritual price overlay ever becomes visible!
    */
@@ -1892,6 +2295,7 @@
         isRealRitual: false,
         reason: 'too-small',
         slotsCount: 0,
+        detection: null,
         needsItemMatchConfirm: true,
       };
     }
@@ -1913,12 +2317,13 @@
       }
     }
     const frameCheck = detectStashOpenFromThumbnail(thumb, tw, th, { x: 0, y: 0, w: 1, h: 1 }, 'rgba');
-    const framePassed = allowTooltipTolerance ? frameCheck.isStillOpen : frameCheck.isRitualCandidate;
+    const framePassed = allowTooltipTolerance ? frameCheck.isRitualStillOpen : frameCheck.isRitualCandidate;
     if (!framePassed) {
       return {
         isRealRitual: false,
         reason: 'not-dark-ritual-frame',
         slotsCount: 0,
+        detection: null,
         needsItemMatchConfirm: true,
       };
     }
@@ -1926,31 +2331,28 @@
     const uiGeo = measureStashUiGeometry(rgba, width, height);
     const hasRitualUiFrame =
       uiGeo.hasUiFrame ||
-      (uiGeo.hLongRuns >= 12 && uiGeo.vLongRuns >= 12 && uiGeo.axialRatio >= 0.44);
+      (uiGeo.hLongRuns >= 10 && uiGeo.vLongRuns >= 10 && uiGeo.axialRatio >= 0.42);
     if (!hasRitualUiFrame) {
       return {
         isRealRitual: false,
         reason: 'no-ui-frame',
         slotsCount: 0,
+        detection: null,
         uiGeo,
         needsItemMatchConfirm: true,
       };
     }
 
-    const det = detectOccupiedSlotsFromRgba(rgba, width, height);
-    const isStrictIndigoPass =
-      Boolean(det) &&
-      det.detectionPass !== '2B-bright-fallback' &&
-      Array.isArray(det.slots) &&
-      det.slots.length > 0;
-    const strictSlotsCount = isStrictIndigoPass ? det.slots.length : 0;
+    const det = detectRitualSlotsFromRgba(rgba, width, height);
+    const slotsCount = Array.isArray(det?.slots) ? det.slots.length : 0;
 
-    if (strictSlotsCount >= 1) {
+    if (slotsCount >= 1) {
       return {
         isRealRitual: true,
         reason: 'ritual-occupied-slots',
-        slotsCount: strictSlotsCount,
+        slotsCount,
         detectionPass: det.detectionPass,
+        detection: det,
         uiGeo,
         needsItemMatchConfirm: true,
       };
@@ -1960,6 +2362,7 @@
       isRealRitual: false,
       reason: 'no-ritual-slots',
       slotsCount: 0,
+      detection: det,
       uiGeo,
       needsItemMatchConfirm: true,
     };
@@ -2819,6 +3222,9 @@
     'UniqueJewels',
     'UniqueTablets',
     'PrecursorTablets',
+    'UniqueAccessories',
+    'UniqueArmours',
+    'UniqueWeapons',
   ]);
 
   function isCategoryCompatibleWithStackCount(category, quantity, hasDigits) {
@@ -2898,18 +3304,34 @@
       hueCos = (sv[0] * tv[0] + sv[1] * tv[1] + sv[2] * tv[2]) / (sSat * tSat);
     }
 
+    const isRitual = opts.mode === 'ritual';
+    const isTintedRitualSlot = isRitual && (opts.slotTint === 'crimson' || opts.slotTint === 'amber');
     const isRelaxedColorPass =
-      opts.detectionPass === '2A-relaxed-tint' || opts.detectionPass === '2B-bright-fallback';
+      opts.detectionPass === '2A-relaxed-tint' ||
+      opts.detectionPass === '2B-bright-fallback' ||
+      opts.detectionPass === 'ritual-relaxed-tint';
     const isStrongStructural =
       (Number(opts.rawScore) || 0) >= 0.76 && (Number(opts.gradScore) || 0) >= 0.54;
-    const maxChromaDist = isRelaxedColorPass
-      ? 0.25
-      : isStrongStructural
-        ? 0.195
-        : opts.matchesConsensusTab
-          ? 0.172
-          : 0.165;
-    const minHueCos = isRelaxedColorPass ? 0.65 : opts.matchesConsensusTab ? 0.82 : 0.85;
+    const maxChromaDist = isTintedRitualSlot
+      ? 0.295
+      : isRelaxedColorPass
+        ? 0.25
+        : isRitual
+          ? 0.205
+          : isStrongStructural
+            ? 0.195
+            : opts.matchesConsensusTab
+              ? 0.172
+              : 0.165;
+    const minHueCos = isTintedRitualSlot
+      ? 0.48
+      : isRelaxedColorPass
+        ? 0.65
+        : isRitual
+          ? 0.74
+          : opts.matchesConsensusTab
+            ? 0.82
+            : 0.85;
     const requireHueCheck = sSat >= 24 && tSat >= 24;
 
     const compatible = chromaDist <= maxChromaDist && (!requireHueCheck || hueCos >= minHueCos);
@@ -2981,10 +3403,44 @@
     const isTall = Boolean(params?.isTall);
     const matchesConsensusTab = Boolean(params?.matchesConsensusTab);
     const sameTabRunnerUp = Boolean(params?.sameTabRunnerUp);
+    const sameCategoryRunnerUp = Boolean(params?.sameCategoryRunnerUp);
     const detectionPass = params?.detectionPass || '1-indigo';
+    const isRitual = params?.mode === 'ritual';
+    const isTintedRitualSlot = isRitual && (params?.slotTint === 'crimson' || params?.slotTint === 'amber');
+    const isRitualOmen = Boolean(params?.isRitualOmen);
+    const isMultiCellUnique = Boolean(params?.isMultiCellUnique);
 
     if (!colorCompatible) {
       return { accepted: false, reason: 'color-mismatch' };
+    }
+
+    if (isRitual) {
+      const tintSlack = isTintedRitualSlot ? 0.035 : 0;
+      if (isMultiCellUnique) {
+        if (fgScore < 0.42 - tintSlack || fullScore < 0.42 - tintSlack || gradScore < 0.24) {
+          return { accepted: false, reason: 'low-ritual-unique-component' };
+        }
+        const ok =
+          rawScore >= 0.56 - tintSlack ||
+          (rawScore >= 0.49 - tintSlack && (rawMargin >= 0.04 || sameCategoryRunnerUp) && gradScore >= 0.28);
+        return { accepted: ok, reason: ok ? 'ok-ritual-unique' : 'low-ritual-unique-score' };
+      }
+      if (isRitualOmen) {
+        if (fgScore < 0.43 - tintSlack || fullScore < 0.43 - tintSlack || gradScore < 0.25) {
+          return { accepted: false, reason: 'low-ritual-omen-component' };
+        }
+        const ok =
+          rawScore >= 0.56 - tintSlack ||
+          (rawScore >= 0.49 - tintSlack && (rawMargin >= 0.035 || sameCategoryRunnerUp) && gradScore >= 0.28);
+        return { accepted: ok, reason: ok ? 'ok-ritual-omen' : 'low-ritual-omen-score' };
+      }
+      if (fgScore < 0.48 - tintSlack || fullScore < 0.47 - tintSlack || gradScore < 0.30) {
+        return { accepted: false, reason: 'low-ritual-component' };
+      }
+      const ok =
+        rawScore >= 0.62 - tintSlack ||
+        (rawScore >= 0.54 - tintSlack && (rawMargin >= 0.055 || sameCategoryRunnerUp) && gradScore >= 0.34);
+      return { accepted: ok, reason: ok ? 'ok-ritual-item' : 'low-ritual-score' };
     }
 
     if (isTall) {
@@ -3037,6 +3493,114 @@
       (rawScore >= 0.62 && rawMargin >= 0.08 && gradScore >= 0.42) ||
       (rawScore >= 0.55 && rawMargin >= 0.15 && gradScore >= 0.38 && chromaDist <= 0.11);
     return { accepted: ok, reason: ok ? 'ok-unconstrained' : 'low-unconstrained-score' };
+  }
+
+  /**
+   * Classifies high-priority PoE2 jackpot items that deserve unmistakable visual framing
+   * in both Ritual and Stash overlays:
+   * - Headhunter & Mageblood -> 'chase-belt' (mythic gold/crimson full-slot callout + top banner)
+   * - Ritual Omens worth >= 1.0 Divine -> 'expensive-omen' (royal violet/gold full-slot callout + top banner)
+   */
+  function classifySpecialItemHighlight(item, divineRate = 1) {
+    if (!item || typeof item !== 'object') return null;
+    const rawName = String(item.name || '').trim();
+    const normName = rawName.toLowerCase();
+    if (normName === 'headhunter') {
+      return {
+        kind: 'chase-belt',
+        tier: 'mythic',
+        badgeText: '★ HEADHUNTER',
+        shortLabel: 'HEADHUNTER',
+        priority: 100,
+      };
+    }
+    if (normName === 'mageblood') {
+      return {
+        kind: 'chase-belt',
+        tier: 'mythic',
+        badgeText: '★ MAGEBLOOD',
+        shortLabel: 'MAGEBLOOD',
+        priority: 100,
+      };
+    }
+
+    const cat = String(item.category || '').toLowerCase();
+    const isOmen =
+      cat === 'ritual' ||
+      cat === 'omens' ||
+      normName.startsWith('omen of ');
+    if (isOmen) {
+      const rate = Math.max(1, Number(divineRate) || 1);
+      const divVal =
+        Number.isFinite(item.totalDivineValue) && item.totalDivineValue > 0
+          ? item.totalDivineValue
+          : Number.isFinite(item.unitDivineValue) && item.unitDivineValue > 0
+            ? item.unitDivineValue * Math.max(1, Number(item.quantity) || 1)
+            : (Number(item.totalChaosValue) || Number(item.unitChaosValue) || 0) / rate;
+      if (divVal >= 1.0 - 1e-6) {
+        return {
+          kind: 'expensive-omen',
+          tier: 'omen-div',
+          badgeText: '★ OMEN',
+          shortLabel: 'OMEN',
+          priority: 80,
+        };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Pure Ritual watcher delta evaluator separating:
+   * - 'close-now': Ritual window closed (either non-Ritual frame OR 3+ ticks of continuous map motion)
+   * - 'reroll-or-change': Player clicked Reroll Favours (even if ornate outer borders stayed static!)
+   *   or bought/deferred items -> instant hide + immediate rescan
+   * - 'steady': Ritual window unchanged (recover from transient hover tooltip if needed)
+   */
+  function evaluateRitualWatchDelta({
+    openCheck = null,
+    cmpPost = null,
+    cmpPre = null,
+    slotCheck = null,
+    committedItemCount = 0,
+    unstableChangeTicks = 0,
+  } = {}) {
+    if (!openCheck || !openCheck.isRitualStillOpen) {
+      return { action: 'close-now', reason: 'not-ritual-panel' };
+    }
+    if (unstableChangeTicks >= 3) {
+      return { action: 'close-now', reason: 'continuous-motion-closed' };
+    }
+
+    const tabChanged = Boolean(cmpPost?.isTabSwitch && cmpPre?.isTabSwitch);
+    const interiorReroll = Boolean(
+      ((cmpPost?.changedCells || 0) >= 16 &&
+        (cmpPost?.changedQuadrants || 0) >= 2 &&
+        (cmpPre?.changedCells || 0) >= 16) ||
+        ((cmpPost?.meanDiff || 0) >= 10.5 && (cmpPre?.meanDiff || 0) >= 10.5)
+    );
+    const slotChanged = Boolean(
+      slotCheck?.slotsChanged &&
+        (committedItemCount > 2 || (cmpPost?.changedCells || 0) >= 6)
+    );
+    const partialSlotSwap = Boolean(
+      committedItemCount >= 3 &&
+        (slotCheck?.ratio || 0) >= 0.45 &&
+        (cmpPost?.changedCells || 0) >= 12
+    );
+
+    if (tabChanged || interiorReroll || slotChanged || partialSlotSwap) {
+      return {
+        action: 'reroll-or-change',
+        reason: tabChanged
+          ? 'panel-change'
+          : interiorReroll
+            ? 'interior-reroll'
+            : 'slots-changed',
+      };
+    }
+
+    return { action: 'steady', reason: 'unchanged' };
   }
 
   function classifyDetectedTab(matchedItems, detectionMeta, activeTabId = 'currency') {
@@ -3109,6 +3673,9 @@
   return {
     isPoe2OccupiedSlotBg,
     isLinearDarkenedIndigoBg,
+    isRitualCrimsonSlotBg,
+    isRitualLinearDarkCrimsonBg,
+    isRitualDeferredSlotBg,
     applyLinearToSrgbLut,
     hasOccupiedSlotPerimeter,
     subdivideGridBlock,
@@ -3117,8 +3684,10 @@
     mergeSplitSlotFragments,
     alignSlotRowBaselines,
     detectOccupiedSlotsFromRgba,
+    detectRitualSlotsFromRgba,
     detectStashOpenFromThumbnail,
     evaluateOverlayRecoveryState,
+    evaluateRitualWatchDelta,
     computeRoiSignatureRgb,
     compareRoiSignatures,
     haveOverlaidSlotsChanged,
@@ -3139,6 +3708,7 @@
     computeForegroundColorSignature,
     evaluateColorCompatibility,
     evaluateTemplateMatchConfidence,
+    classifySpecialItemHighlight,
     classifyDetectedTab,
   };
 });
