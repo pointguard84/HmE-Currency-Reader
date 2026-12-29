@@ -143,20 +143,30 @@ window.ExileLensVision = (() => {
     return dot / Math.sqrt(normSq);
   }
 
+  let sharedOcrCanvas = null;
+  let sharedOcrCtx = null;
+
   /**
    * Produces a 4x/5x upscaled black-on-white PNG crop from a tight binary digit mask
-   * for rare low-confidence OCR fallback cases.
+   * for rare low-confidence OCR fallback cases (reuses persistent canvas).
    */
   function renderDigitMaskDataUrl(mask, maskW, maskH, isSmall) {
     if (!mask || maskW <= 0 || maskH <= 0) return null;
     const scale = isSmall ? 5 : 4;
     const pad = 18;
-    const c = document.createElement('canvas');
-    c.width = maskW * scale + pad * 2;
-    c.height = maskH * scale + pad * 2;
-    const ctx = c.getContext('2d');
+    const w = maskW * scale + pad * 2;
+    const h = maskH * scale + pad * 2;
+    if (!sharedOcrCanvas) {
+      sharedOcrCanvas = document.createElement('canvas');
+      sharedOcrCtx = sharedOcrCanvas.getContext('2d');
+    }
+    if (sharedOcrCanvas.width !== w || sharedOcrCanvas.height !== h) {
+      sharedOcrCanvas.width = w;
+      sharedOcrCanvas.height = h;
+    }
+    const ctx = sharedOcrCtx;
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = '#000000';
     for (let y = 0; y < maskH; y++) {
       const rowOff = y * maskW;
@@ -166,7 +176,7 @@ window.ExileLensVision = (() => {
         }
       }
     }
-    return c.toDataURL('image/png');
+    return sharedOcrCanvas.toDataURL('image/png');
   }
 
   function isTrustedIconUrl(url) {

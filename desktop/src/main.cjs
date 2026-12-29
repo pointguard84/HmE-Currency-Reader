@@ -22,7 +22,11 @@ const {
   normalizeKey,
   computePriceSnapshotHash,
 } = require('./poeNinja.cjs');
-const { buildOverOneDivineSummary, pruneDuplicateTabSnapshots } = require('./summary.cjs');
+const {
+  buildOverOneDivineSummary,
+  pruneDuplicateTabSnapshots,
+  computeSessionDelta,
+} = require('./summary.cjs');
 const {
   checkForGitUpdate,
   applyGitUpdate,
@@ -36,9 +40,9 @@ const {
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.16.0';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.17.0';
   } catch {
-    return '2.16.0';
+    return '2.17.0';
   }
 })();
 
@@ -278,6 +282,8 @@ function buildStatePayload({ includeFullPrices = false } = {}) {
   const primaryId = screen.getPrimaryDisplay().id;
   const targetDisplay = resolveTargetDisplay(config?.roi?.displayId);
   const itemCount = Object.keys(priceCache?.prices || {}).length;
+  const summary = buildOverOneDivineSummary(tabsCache, divineRate);
+  const sessionDelta = computeSessionDelta(summary, config?.sessionBaseline || null);
   return {
     appVersion: PKG_VERSION,
     config,
@@ -295,7 +301,7 @@ function buildStatePayload({ includeFullPrices = false } = {}) {
       ...targetDisplay.bounds,
       scaleFactor: targetDisplay.scaleFactor || 1,
     },
-    // Send lightweight price metadata (~4 KB) to UI windows; send full 727-item price catalog ONLY to scannerWin!
+    // Send lightweight price metadata (~4 KB) to UI windows; send full price catalog ONLY to scannerWin!
     priceCache: includeFullPrices
       ? { ...priceCache, itemCount }
       : buildSlimPriceCache({ ...priceCache, itemCount }),
@@ -304,7 +310,8 @@ function buildStatePayload({ includeFullPrices = false } = {}) {
     overlayEpoch,
     liveRitualItems,
     ritualOverlayEpoch,
-    summary: buildOverOneDivineSummary(tabsCache, divineRate),
+    summary,
+    sessionDelta,
     summaryVisible: Boolean(summaryWin && !summaryWin.isDestroyed() && summaryWin.isVisible()),
     activeTabId,
     overlayVisible: overlayEnabled,
@@ -332,7 +339,10 @@ function broadcastState({ includeOverlay = true, includeScanner = true } = {}) {
     }
   }
   if (includeScanner && scannerWin && !scannerWin.isDestroyed()) {
-    const scannerPayload = buildStatePayload({ includeFullPrices: true });
+    const scannerPayload = {
+      ...uiPayload,
+      priceCache: { ...priceCache, itemCount: uiPayload.priceCache.itemCount },
+    };
     scannerWin.webContents.send('exilelens:state', scannerPayload);
   }
 }
@@ -653,6 +663,7 @@ async function runGitUpdateInstall() {
         broadcastState({ includeOverlay: false, includeScanner: false });
 
         setTimeout(() => {
+          try { app.releaseSingleInstanceLock(); } catch {}
           try { globalShortcut.unregisterAll(); } catch {}
           try { if (tray) { tray.destroy(); tray = null; } } catch {}
           app.isQuitting = true;
@@ -682,7 +693,8 @@ async function runGitUpdateInstall() {
       };
       broadcastState({ includeOverlay: false, includeScanner: false });
 
-      // Cleanly unregister hotkey & destroy tray FIRST so the newly spawned Portable .exe binds cleanly
+      // Cleanly release single-instance lock, hotkey & tray FIRST so the newly spawned Portable .exe starts cleanly
+      try { app.releaseSingleInstanceLock(); } catch {}
       try { globalShortcut.unregisterAll(); } catch {}
       try { if (tray) { tray.destroy(); tray = null; } } catch {}
 
@@ -718,6 +730,7 @@ async function runGitUpdateInstall() {
     broadcastState({ includeOverlay: false, includeScanner: false });
 
     setTimeout(() => {
+      try { app.releaseSingleInstanceLock(); } catch {}
       try { globalShortcut.unregisterAll(); } catch {}
       try { if (tray) { tray.destroy(); tray = null; } } catch {}
       app.relaunch();
@@ -748,6 +761,7 @@ function registerSummaryHotkey(accelerator) {
     if (ok) {
       config.hotkey = target;
       writeJsonSafe(paths.config, config);
+      if (typeof rebuildTrayMenu === 'function') rebuildTrayMenu();
     }
     return ok;
   } catch {
@@ -1235,6 +1249,7 @@ app.whenReady().then(async () => {
     summaryAutoShow: false,
     autoScanOnChange: true,
     leagueOverride: null,
+    sessionBaseline: null,
     extraCategories: [],
     ...savedConfig,
     roi: mergedRoi,
@@ -1248,6 +1263,12 @@ app.whenReady().then(async () => {
       savedConfig?.summaryPositionCustomized && savedConfig?.summaryPosition
         ? savedConfig.summaryPosition
         : centeredSummaryPos,
+    sessionBaseline:
+      savedConfig?.sessionBaseline &&
+      typeof savedConfig.sessionBaseline === 'object' &&
+      savedConfig.sessionBaseline.startedAt
+        ? savedConfig.sessionBaseline
+        : null,
     updater: {
       repo: savedConfig?.updater?.repo || resolvedDefaultRepo,
       branch: savedConfig?.updater?.branch || defaultUpdater?.updater?.branch || 'main',
@@ -1893,6 +1914,46 @@ ipcMain.handle('exilelens:set-min-display-divine', (_evt, rawVal) => {
   return config.minDisplayDivine;
 });
 
+ipcMain.handle('exilelens:set-league', async (_evt, rawLeague) => {
+  const cleaned = String(rawLeague || '').trim();
+  if (!cleaned || cleaned === '__auto__') {
+    config.leagueOverride = null;
+  } else if (/^[a-zA-Z0-9 _'-]{1,64}$/.test(cleaned)) {
+    config.leagueOverride = cleaned;
+  } else {
+    return { ok: false, error: 'Ungültiger Liganame.' };
+  }
+  writeJsonSafe(paths.config, config);
+  lastScanStatus = config.leagueOverride
+    ? `Wechsle poe.ninja Liga auf „${config.leagueOverride}“...`
+    : 'Wechsle auf automatische aktive PoE2-Liga...';
+  broadcastState({ includeOverlay: false, includeScanner: false });
+  await refreshPricesFromPoeNinja();
+  return { ok: true, league: priceCache?.league || config.leagueOverride || null };
+});
+
+ipcMain.handle('exilelens:start-session', () => {
+  const divRate = Math.max(1, Number(priceCache?.divineToChaos) || 1);
+  const summary = buildOverOneDivineSummary(tabsCache, divRate);
+  config.sessionBaseline = {
+    startedAt: new Date().toISOString(),
+    baselineDivine: Number(summary.grandTotalDivine || 0),
+    league: priceCache?.league || null,
+  };
+  writeJsonSafe(paths.config, config);
+  lastScanStatus = `Farming-Session gestartet (Startwert: ${summary.grandTotalDivine.toFixed(2).replace('.', ',')} div).`;
+  broadcastState({ includeOverlay: false, includeScanner: false });
+  return config.sessionBaseline;
+});
+
+ipcMain.handle('exilelens:reset-session', () => {
+  config.sessionBaseline = null;
+  writeJsonSafe(paths.config, config);
+  lastScanStatus = 'Farming-Session beendet.';
+  broadcastState({ includeOverlay: false, includeScanner: false });
+  return true;
+});
+
 ipcMain.handle('exilelens:select-tab', (_evt, tabId, subTabKey) => {
   if (tabsCache[tabId]) {
     activeTabId = tabId;
@@ -2126,6 +2187,10 @@ ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
   }
 
   if (result && typeof result === 'object') {
+    const resolvedDiagTabId =
+      result.detectedTabId && tabsCache[result.detectedTabId] ? result.detectedTabId : activeTabId;
+    const resolvedDiagTabLabel = tabsCache[resolvedDiagTabId]?.label || resolvedDiagTabId || 'Stash';
+    const resolvedDiagSubTab = String(result.detectedSubTab || 'Standard').slice(0, 48);
     const previewUrl =
       typeof result.capturePreviewDataUrl === 'string' &&
       result.capturePreviewDataUrl.startsWith('data:image/')
@@ -2140,6 +2205,10 @@ ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
       detectionPass: String(result.detectionPass || 'none'),
       templatesLoadedCount: Number(result.templatesLoadedCount) || 0,
       watchMode: String(result.watchMode || lastScanDiagnostics?.watchMode || 'native'),
+      tabId: resolvedDiagTabId,
+      tabLabel: resolvedDiagTabLabel,
+      subTabKey: resolvedDiagSubTab,
+      durationMs: Number(result.durationMs) || 0,
       scannedAt: new Date().toLocaleTimeString('de-DE'),
     };
   }
@@ -2278,7 +2347,9 @@ ipcMain.handle('exilelens:commit-ritual-scan', (_evt, result) => {
       templatesLoadedCount: Number(result.templatesLoadedCount) || 0,
       watchMode: String(result.watchMode || 'ritual'),
       tabId: 'ritual-window',
+      tabLabel: 'Ritual-Fenster',
       subTabKey: 'Ritual-Angebote',
+      durationMs: Number(result.durationMs) || 0,
       scannedAt: new Date().toLocaleTimeString('de-DE'),
     };
   }

@@ -97,6 +97,8 @@
 
       const rawStageCanvas = document.createElement('canvas');
       const rawStageCtx = rawStageCanvas.getContext('2d', { willReadFrequently: true });
+      const previewCanvas = document.createElement('canvas');
+      const previewCtx = previewCanvas.getContext('2d');
 
       function normalizeRoiObject(roi, state) {
         if (!roi) return null;
@@ -456,30 +458,44 @@
         }
       }
 
-      function inspectRawRgbaCapture(rgba, nw, nh) {
+      function renderRgbaPreviewDataUrl(rgba, nw, nh) {
         try {
-          const verification = vc.verifyStashPanelFromRgba(rgba, nw, nh);
-
-          rawStageCanvas.width = nw;
-          rawStageCanvas.height = nh;
+          if (!rgba || nw <= 0 || nh <= 0) return null;
+          if (rawStageCanvas.width !== nw || rawStageCanvas.height !== nh) {
+            rawStageCanvas.width = nw;
+            rawStageCanvas.height = nh;
+          }
           rawStageCtx.putImageData(new ImageData(rgba, nw, nh), 0, 0);
-
           const maxSide = 180;
           const sc = Math.min(1, maxSide / Math.max(1, nw, nh));
           const pw = Math.max(32, Math.round(nw * sc));
           const ph = Math.max(32, Math.round(nh * sc));
-          const pc = document.createElement('canvas');
-          pc.width = pw;
-          pc.height = ph;
-          pc.getContext('2d').drawImage(rawStageCanvas, 0, 0, pw, ph);
-          const previewUrl = pc.toDataURL('image/jpeg', 0.7);
+          if (previewCanvas.width !== pw || previewCanvas.height !== ph) {
+            previewCanvas.width = pw;
+            previewCanvas.height = ph;
+          }
+          previewCtx.drawImage(rawStageCanvas, 0, 0, pw, ph);
+          return previewCanvas.toDataURL('image/jpeg', 0.7);
+        } catch {
+          return null;
+        }
+      }
 
+      function inspectRawRgbaCapture(rgba, nw, nh) {
+        try {
+          const verification = vc.verifyStashPanelFromRgba(rgba, nw, nh);
+          let cachedPreview = undefined;
           return {
             rgba,
             width: nw,
             height: nh,
             imageInput: { rgba, width: nw, height: nh },
-            previewUrl,
+            getPreviewUrl() {
+              if (cachedPreview === undefined) {
+                cachedPreview = renderRgbaPreviewDataUrl(rgba, nw, nh);
+              }
+              return cachedPreview;
+            },
             verification,
           };
         } catch {
@@ -488,7 +504,7 @@
             width: 0,
             height: 0,
             imageInput: null,
-            previewUrl: null,
+            getPreviewUrl: () => null,
             verification: { isRealStash: false },
           };
         }
@@ -512,17 +528,19 @@
               const sc = Math.min(1, maxSide / Math.max(1, nw, nh));
               const pw = Math.max(32, Math.round(nw * sc));
               const ph = Math.max(32, Math.round(nh * sc));
-              const pc = document.createElement('canvas');
-              pc.width = pw;
-              pc.height = ph;
-              pc.getContext('2d').drawImage(img, 0, 0, pw, ph);
-              const previewUrl = pc.toDataURL('image/jpeg', 0.7);
+              if (previewCanvas.width !== pw || previewCanvas.height !== ph) {
+                previewCanvas.width = pw;
+                previewCanvas.height = ph;
+              }
+              previewCtx.drawImage(img, 0, 0, pw, ph);
+              const previewUrl = previewCanvas.toDataURL('image/jpeg', 0.7);
               resolve({
                 rgba: fullRgba,
                 width: nw,
                 height: nh,
                 imageInput: { rgba: fullRgba, width: nw, height: nh },
                 previewUrl,
+                getPreviewUrl: () => previewUrl,
                 verification,
               });
             } catch {
@@ -532,6 +550,7 @@
                 height: 0,
                 imageInput: dataUrl,
                 previewUrl: null,
+                getPreviewUrl: () => null,
                 verification: { isRealStash: false },
               });
             }
@@ -543,6 +562,7 @@
               height: 0,
               imageInput: dataUrl,
               previewUrl: null,
+              getPreviewUrl: () => null,
               verification: { isRealStash: false },
             });
           img.src = dataUrl;
@@ -563,6 +583,7 @@
           height: 0,
           imageInput: null,
           previewUrl: null,
+          getPreviewUrl: () => null,
           verification: { isRealStash: false },
         };
       }
@@ -737,7 +758,7 @@
           }
 
           result.forceShowOverlay = Boolean(forceShowOverlay);
-          result.capturePreviewDataUrl = inspected.previewUrl;
+          result.capturePreviewDataUrl = typeof inspected.getPreviewUrl === 'function' ? inspected.getPreviewUrl() : inspected.previewUrl;
           result.watchMode = watchMode;
           if (!forceShowOverlay && Number.isInteger(cap.captureEpoch)) {
             result.scanEpoch = cap.captureEpoch;
@@ -890,7 +911,7 @@
           }
 
           result.forceShowOverlay = Boolean(forceShowOverlay);
-          result.capturePreviewDataUrl = inspected.previewUrl;
+          result.capturePreviewDataUrl = typeof inspected.getPreviewUrl === 'function' ? inspected.getPreviewUrl() : inspected.previewUrl;
           result.watchMode = watchMode;
           if (!forceShowOverlay && Number.isInteger(cap.ritualCaptureEpoch)) {
             result.ritualScanEpoch = cap.ritualCaptureEpoch;
@@ -1074,7 +1095,7 @@
             ritualTemporarilyHidden = false;
             await api.reportRitualVisibility(true, { restoreCached: false });
             preResult.forceShowOverlay = false;
-            preResult.capturePreviewDataUrl = inspected.previewUrl;
+            preResult.capturePreviewDataUrl = typeof inspected.getPreviewUrl === 'function' ? inspected.getPreviewUrl() : inspected.previewUrl;
             preResult.watchMode = watchMode;
             if (Number.isInteger(cap.ritualCaptureEpoch)) {
               preResult.ritualScanEpoch = cap.ritualCaptureEpoch;
@@ -1354,7 +1375,7 @@
                               isOverlayTemporarilyHidden = false;
                               await api.reportStashVisibility(true, { restoreCachedTab: false });
                               preResult.forceShowOverlay = false;
-                              preResult.capturePreviewDataUrl = inspected.previewUrl;
+                              preResult.capturePreviewDataUrl = typeof inspected.getPreviewUrl === 'function' ? inspected.getPreviewUrl() : inspected.previewUrl;
                               preResult.watchMode = watchMode;
                               if (Number.isInteger(cap.captureEpoch)) {
                                 preResult.scanEpoch = cap.captureEpoch;

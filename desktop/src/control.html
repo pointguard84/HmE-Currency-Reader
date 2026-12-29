@@ -142,6 +142,32 @@
         font-size: 11px;
         color: #7d8497;
       }
+      .kpi-session-row {
+        margin-top: 6px;
+        padding-top: 6px;
+        border-top: 1px solid #1d2230;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .session-delta {
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 11px;
+        font-weight: 600;
+        color: #9ba2b5;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .session-delta.pos { color: #67d192; }
+      .session-delta.neg { color: #e2868e; }
+      .mini-btn {
+        padding: 3px 7px;
+        font-size: 10.5px;
+        border-radius: 4px;
+      }
 
       .status-line {
         padding: 8px 13px;
@@ -318,6 +344,18 @@
         padding: 7px 14px;
         border-bottom: 1px solid #1a1e29;
         gap: 8px;
+      }
+      .item-row.clickable {
+        width: 100%;
+        border: 0;
+        border-bottom: 1px solid #1a1e29;
+        border-radius: 0;
+        background: transparent;
+        text-align: left;
+        cursor: pointer;
+      }
+      .item-row.clickable:hover {
+        background: rgba(200, 155, 60, 0.08);
       }
       .item-left {
         display: flex;
@@ -535,6 +573,13 @@
           <div class="kpi-label">Gesamtwert (alle Tabs)</div>
           <div class="kpi-val" id="kpiTotalDiv">0,00 div</div>
           <div class="kpi-sub" id="kpiTotalTabs">0 Tabs gescannt · Alle Preise in Divine</div>
+          <div class="kpi-session-row">
+            <span class="session-delta" id="sessionDeltaText">Session inaktiv</span>
+            <div class="actions" style="gap:4px;">
+              <button type="button" class="mini-btn" id="sessionStartBtn" title="Aktuellen Stash-Wert als Startpunkt für Farming-Session merken">Session starten</button>
+              <button type="button" class="mini-btn danger" id="sessionResetBtn" style="display:none;" title="Aktive Session beenden">Beenden</button>
+            </div>
+          </div>
         </div>
         <div class="kpi-box">
           <div class="kpi-label">Items ≥ 1 Divine</div>
@@ -555,7 +600,7 @@
 
       <div class="status-line" id="statusBar">
         <span id="statusText">Standby — Overlay erscheint automatisch beim Öffnen des Stash (Summary per Button oder F9).</span>
-        <span class="mono" id="versionTag">v2.16.0 · 100% Lokal</span>
+        <span class="mono" id="versionTag">v2.17.0 · 100% Lokal</span>
       </div>
 
       <section class="workspace">
@@ -618,6 +663,14 @@
             </label>
             <select id="displaySelect" class="display-select" aria-label="Spiel-Monitor auswählen">
               <option value="">Primärmonitor</option>
+            </select>
+          </div>
+          <div class="panel-row">
+            <label for="leagueSelect" style="font-size:12px;font-weight:600;color:#efe9dc;">
+              poe.ninja Liga
+            </label>
+            <select id="leagueSelect" class="display-select" aria-label="poe.ninja Liga auswählen">
+              <option value="__auto__">Auto (Aktive Liga)</option>
             </select>
           </div>
           <div class="panel-row">
@@ -715,14 +768,35 @@
       let lastState = null;
       let updaterInputsInitialized = false;
       let itemSearchQuery = '';
+      let clearAllArmed = false;
+      let clearAllArmTimer = null;
 
       const itemSearchInput = document.getElementById('itemSearchInput');
       const clearSearchBtn = document.getElementById('clearSearchBtn');
+      const clearAllTabsBtn = document.getElementById('clearAllTabsBtn');
+
+      function resetClearAllArm() {
+        clearAllArmed = false;
+        if (clearAllArmTimer) {
+          clearTimeout(clearAllArmTimer);
+          clearAllArmTimer = null;
+        }
+        if (clearAllTabsBtn) clearAllTabsBtn.textContent = 'Alle leeren';
+      }
+
       if (itemSearchInput) {
         itemSearchInput.oninput = (e) => {
           itemSearchQuery = String(e.target.value || '');
           if (clearSearchBtn) clearSearchBtn.classList.toggle('visible', itemSearchQuery.trim().length > 0);
           if (lastState) renderInspector(lastState);
+        };
+        itemSearchInput.onkeydown = (e) => {
+          if (e.key === 'Escape' && itemSearchQuery) {
+            itemSearchQuery = '';
+            itemSearchInput.value = '';
+            if (clearSearchBtn) clearSearchBtn.classList.remove('visible');
+            if (lastState) renderInspector(lastState);
+          }
         };
       }
       if (clearSearchBtn) {
@@ -731,6 +805,21 @@
           if (itemSearchInput) itemSearchInput.value = '';
           clearSearchBtn.classList.remove('visible');
           if (lastState) renderInspector(lastState);
+        };
+      }
+
+      if (clearAllTabsBtn) {
+        clearAllTabsBtn.onclick = () => {
+          if (!clearAllArmed) {
+            clearAllArmed = true;
+            clearAllTabsBtn.textContent = 'Wirklich leeren?';
+            clearAllArmTimer = setTimeout(resetClearAllArm, 3500);
+            return;
+          }
+          resetClearAllArm();
+          if (api && typeof api.clearAllTabs === 'function') {
+            api.clearAllTabs();
+          }
         };
       }
 
@@ -759,6 +848,17 @@
           if (Number.isFinite(id) && typeof api.setDisplay === 'function') {
             api.setDisplay(id);
           }
+        };
+        document.getElementById('leagueSelect').onchange = (e) => {
+          if (typeof api.setLeague === 'function') {
+            api.setLeague(e.target.value || '__auto__');
+          }
+        };
+        document.getElementById('sessionStartBtn').onclick = () => {
+          if (typeof api.startSession === 'function') api.startSession();
+        };
+        document.getElementById('sessionResetBtn').onclick = () => {
+          if (typeof api.resetSession === 'function') api.resetSession();
         };
         document.getElementById('minDisplaySelect').onchange = (e) => {
           if (typeof api.setMinDisplayDivine === 'function') {
@@ -789,9 +889,6 @@
           if (!lastState) return;
           const tab = lastState.tabsCache?.[lastState.activeTabId];
           api.clearTab(lastState.activeTabId, tab?.activeSubTab);
-        };
-        document.getElementById('clearAllTabsBtn').onclick = () => {
-          api.clearAllTabs();
         };
         document.getElementById('saveUpdaterBtn').onclick = () => {
           api.saveUpdaterConfig({
@@ -876,11 +973,34 @@
           `Liga: ${p.league || 'Lädt...'} · ${catCount} Kategorien aktiv · Preise in Divine · Stündlicher Sync` +
           (p.offlineFallback ? ' · Offline-Cache aktiv' : '');
         document.getElementById('versionTag').textContent =
-          `v${state.appVersion || '2.16.0'} · 100% Lokal`;
+          `v${state.appVersion || '2.17.0'} · 100% Lokal`;
 
         document.getElementById('kpiTotalDiv').textContent = fmtDiv(sum.grandTotalDivine || 0);
         document.getElementById('kpiTotalTabs').textContent =
           `${sum.scannedTabCount || 0} Tabs gescannt · ${sum.totalUniqueItemCount || 0} einzigartige Items`;
+
+        // Session Profit Tracker rendering
+        const sd = state.sessionDelta || null;
+        const sdEl = document.getElementById('sessionDeltaText');
+        const sdStartBtn = document.getElementById('sessionStartBtn');
+        const sdResetBtn = document.getElementById('sessionResetBtn');
+        if (sdEl && sdStartBtn && sdResetBtn) {
+          if (sd && sd.active) {
+            const ratePart = sd.formattedRate ? ` · ${sd.formattedRate}` : '';
+            sdEl.textContent = `Session: ${sd.formattedDelta}${ratePart}`;
+            sdEl.className =
+              'session-delta' +
+              (sd.deltaDivine > 0.005 ? ' pos' : sd.deltaDivine < -0.005 ? ' neg' : '');
+            sdStartBtn.textContent = 'Neu starten';
+            sdResetBtn.style.display = 'inline-block';
+          } else {
+            sdEl.textContent = 'Session-Tracker bereit';
+            sdEl.className = 'session-delta';
+            sdStartBtn.textContent = 'Session starten';
+            sdResetBtn.style.display = 'none';
+          }
+        }
+
         document.getElementById('kpiOverDivCount').textContent =
           `${(sum.overOneDivItems || []).length} Items`;
         document.getElementById('kpiOverDivSum').textContent =
@@ -975,6 +1095,39 @@
           displaySel.value = String(activeDisplayId);
         }
 
+        // Populate poe.ninja League selector
+        const leagueSel = document.getElementById('leagueSelect');
+        if (leagueSel) {
+          const rawLeagues = Array.isArray(p.leagues) ? p.leagues : [];
+          const leagueNames = Array.from(
+            new Set(
+              rawLeagues
+                .map((l) => String(l?.name || l?.id || l || '').trim())
+                .filter(Boolean)
+            )
+          );
+          const activeOverride = state.config?.leagueOverride || '';
+          if (activeOverride && !leagueNames.includes(activeOverride)) {
+            leagueNames.push(activeOverride);
+          }
+          const lSig = `${p.league || ''}|${leagueNames.join('|')}`;
+          if (leagueSel.dataset.sig !== lSig) {
+            leagueSel.textContent = '';
+            const autoOpt = document.createElement('option');
+            autoOpt.value = '__auto__';
+            autoOpt.textContent = p.league ? `Auto (${p.league})` : 'Auto (Aktive Liga)';
+            leagueSel.appendChild(autoOpt);
+            for (const ln of leagueNames) {
+              const opt = document.createElement('option');
+              opt.value = ln;
+              opt.textContent = ln;
+              leagueSel.appendChild(opt);
+            }
+            leagueSel.dataset.sig = lSig;
+          }
+          leagueSel.value = activeOverride || '__auto__';
+        }
+
         // Render Last Scan Diagnostics + Live Captured ROI Thumbnail
         const diag = state.lastScanDiagnostics;
         const diagThumb = document.getElementById('diagThumb');
@@ -994,8 +1147,9 @@
                 : diag.detectionPass === '2B-bright-fallback'
                   ? 'Pass 2B (Farb-Fallback)'
                   : 'Pass 1 (Indigo)';
+          const durSuffix = diag.durationMs > 0 ? ` · ${diag.durationMs} ms` : '';
           diagLine1.textContent =
-            `Ausschnitt: ${diag.captureWidth || 0}×${diag.captureHeight || 0}px · Slots: ${diag.detectedSlotsCount ?? 0} · Items: ${diag.matchedItemsCount ?? 0}`;
+            `Ausschnitt: ${diag.captureWidth || 0}×${diag.captureHeight || 0}px · Slots: ${diag.detectedSlotsCount ?? 0} · Items: ${diag.matchedItemsCount ?? 0}${durSuffix}`;
           diagLine2.textContent =
             `Erkennung: ${passLabel} · Icons geladen: ${diag.templatesLoadedCount ?? 0}`;
           if ((diag.matchedItemsCount || 0) === 0) {
@@ -1006,7 +1160,8 @@
                 : `${diag.detectedSlotsCount} Slots erkannt, aber keine bekannten Items zugeordnet (${diag.templatesLoadedCount || 0} Icons). Prüfe ob der Ausschnitt genau den Stash zeigt.`;
           } else {
             diagHint.className = 'diag-hint';
-            diagHint.textContent = `Erfolgreich erkannt (${diag.tabId || 'stash'} / ${diag.subTabKey || 'Standard'}).`;
+            const diagTabName = diag.tabLabel || diag.tabId || 'Stash';
+            diagHint.textContent = `Erfolgreich erkannt (${diagTabName} · ${diag.subTabKey || 'Standard'}).`;
           }
         }
 
@@ -1106,8 +1261,21 @@
           }
 
           for (const it of results) {
-            const row = document.createElement('div');
-            row.className = 'item-row';
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.className = 'item-row clickable';
+            row.title = `Zum Tab „${it.locationLabel}“ springen`;
+            row.onclick = () => {
+              itemSearchQuery = '';
+              if (itemSearchInput) itemSearchInput.value = '';
+              if (clearSearchBtn) clearSearchBtn.classList.remove('visible');
+              if (api && typeof api.selectTab === 'function') {
+                api.selectTab(it.tabId, it.subTabKey);
+              } else if (lastState) {
+                lastState.activeTabId = it.tabId;
+                render(lastState);
+              }
+            };
 
             const left = document.createElement('div');
             left.className = 'item-left';

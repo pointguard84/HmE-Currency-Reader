@@ -199,11 +199,76 @@ function formatDivDe(val) {
   return `${num.toFixed(2).replace('.', ',')} div`;
 }
 
+function formatSignedDivDe(val) {
+  const num = Number(val || 0);
+  if (!Number.isFinite(num) || Math.abs(num) < 0.005) return '±0,00 div';
+  const sign = num > 0 ? '+' : '-';
+  const abs = Math.abs(num);
+  if (abs >= 100) return `${sign}${abs.toFixed(1).replace('.', ',')} div`;
+  return `${sign}${abs.toFixed(2).replace('.', ',')} div`;
+}
+
+/**
+ * Computes live farming session profit/loss delta & div/h rate from a saved baseline snapshot.
+ * Pure function exported for both Electron main/renderer and unit tests.
+ */
+function computeSessionDelta(summary, baseline, nowMs = Date.now()) {
+  if (!baseline || typeof baseline !== 'object' || !baseline.startedAt) {
+    return {
+      active: false,
+      startedAt: null,
+      elapsedMinutes: 0,
+      baselineDivine: 0,
+      currentDivine: Number(summary?.grandTotalDivine || 0),
+      deltaDivine: 0,
+      divinePerHour: null,
+      formattedDelta: '±0,00 div',
+      formattedRate: null,
+    };
+  }
+
+  const startedMs = Date.parse(baseline.startedAt);
+  const validStart = Number.isFinite(startedMs) ? startedMs : nowMs;
+  const elapsedMs = Math.max(0, nowMs - validStart);
+  const elapsedMinutes = Math.floor(elapsedMs / 60000);
+  const baselineDivine = Number.isFinite(Number(baseline.baselineDivine))
+    ? Number(baseline.baselineDivine)
+    : 0;
+  const currentDivine = Number.isFinite(Number(summary?.grandTotalDivine))
+    ? Number(summary.grandTotalDivine)
+    : 0;
+  const deltaDivine = Number((currentDivine - baselineDivine).toFixed(2));
+
+  // Only show div/h once at least 1 minute has elapsed to avoid wild initial spikes
+  let divinePerHour = null;
+  let formattedRate = null;
+  if (elapsedMs >= 60_000) {
+    const hours = elapsedMs / 3_600_000;
+    divinePerHour = Number((deltaDivine / hours).toFixed(2));
+    const sign = divinePerHour > 0.005 ? '+' : divinePerHour < -0.005 ? '-' : '';
+    const absRate = Math.abs(divinePerHour);
+    const rateStr = absRate >= 100 ? absRate.toFixed(0) : absRate.toFixed(1).replace('.', ',');
+    formattedRate = `${sign}${rateStr} div/h`;
+  }
+
+  return {
+    active: true,
+    startedAt: baseline.startedAt,
+    elapsedMinutes,
+    baselineDivine: Number(baselineDivine.toFixed(2)),
+    currentDivine: Number(currentDivine.toFixed(2)),
+    deltaDivine,
+    divinePerHour,
+    formattedDelta: formatSignedDivDe(deltaDivine),
+    formattedRate,
+  };
+}
+
 /**
  * Formats a clean, Discord/chat-ready plain-text summary of the player's PoE2 Stash
  * (always denominated in Divine Orbs). Pure function for direct unit testing.
  */
-function formatSummaryClipboardText(summary, league = 'PoE2') {
+function formatSummaryClipboardText(summary, league = 'PoE2', sessionDelta = null) {
   const s = summary || {};
   const leagueName = String(league || 'PoE2').trim() || 'PoE2';
   const items = Array.isArray(s.displayItems) && s.displayItems.length > 0
@@ -217,6 +282,11 @@ function formatSummaryClipboardText(summary, league = 'PoE2') {
     `Gesamtwert: ${formatDivDe(s.grandTotalDivine)} (${s.scannedTabCount || 0} Tabs · ${s.totalUniqueItemCount || 0} Items)`,
     `Items >= 1 div: ${formatDivDe(s.overOneDivTotalDivine)} (${(s.overOneDivItems || []).length} Positionen)`,
   ];
+
+  if (sessionDelta && sessionDelta.active) {
+    const ratePart = sessionDelta.formattedRate ? ` (${sessionDelta.formattedRate})` : '';
+    lines.push(`Session: ${sessionDelta.formattedDelta}${ratePart}`);
+  }
 
   if (items.length > 0) {
     lines.push('');
@@ -301,6 +371,7 @@ const summaryExports = {
   SINGLE_SUBTAB_IDS,
   buildOverOneDivineSummary,
   pruneDuplicateTabSnapshots,
+  computeSessionDelta,
   formatSummaryClipboardText,
   searchItemsAcrossTabs,
 };

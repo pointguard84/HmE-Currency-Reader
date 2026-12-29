@@ -2302,6 +2302,96 @@ test('v2.16.0 architecture: performance (lazy gradients, reusable canvases, slim
   );
 });
 
+// =========================================================================
+// 19. v2.17.0 Upgrades: Session Profit Tracker, League Selector, Relaunch
+//     Lock Release, Lazy Capture Preview, 3-Tier Overlay & ROI Guides
+// =========================================================================
+test('summary v2.17.0: computeSessionDelta accurately tracks profit, loss, div/h rate, and clipboard export integration', () => {
+  const sum = {
+    grandTotalDivine: 48.5,
+    overOneDivTotalDivine: 32.0,
+    overOneDivItems: [{ name: 'Divine Orb', quantity: 32, totalDivine: 32.0, tabs: ['Currency Tab'] }],
+    displayItems: [{ name: 'Divine Orb', quantity: 32, totalDivine: 32.0, tabs: ['Currency Tab'] }],
+    scannedTabCount: 4,
+    totalUniqueItemCount: 22,
+  };
+
+  // Inactive baseline
+  const inactive = summary.computeSessionDelta(sum, null, Date.parse('2026-12-29T12:00:00Z'));
+  assert.equal(inactive.active, false);
+  assert.equal(inactive.formattedDelta, '±0,00 div');
+  assert.equal(inactive.formattedRate, null);
+
+  // Active profit after 30 minutes (+6.50 div => +13,0 div/h)
+  const startIso = '2026-12-29T11:30:00Z';
+  const nowMs = Date.parse('2026-12-29T12:00:00Z');
+  const profit = summary.computeSessionDelta(sum, { startedAt: startIso, baselineDivine: 42.0 }, nowMs);
+  assert.equal(profit.active, true);
+  assert.equal(profit.elapsedMinutes, 30);
+  assert.equal(profit.deltaDivine, 6.5);
+  assert.equal(profit.divinePerHour, 13);
+  assert.equal(profit.formattedDelta, '+6,50 div');
+  assert.equal(profit.formattedRate, '+13,0 div/h');
+
+  // Active loss (crafting spend) under 1 minute suppresses wild div/h spike
+  const craftNow = Date.parse('2026-12-29T11:30:20Z');
+  const loss = summary.computeSessionDelta(
+    { ...sum, grandTotalDivine: 40.25 },
+    { startedAt: startIso, baselineDivine: 42.0 },
+    craftNow
+  );
+  assert.equal(loss.active, true);
+  assert.equal(loss.deltaDivine, -1.75);
+  assert.equal(loss.formattedDelta, '-1,75 div');
+  assert.equal(loss.formattedRate, null);
+
+  // Clipboard text includes active Session line
+  const clip = summary.formatSummaryClipboardText(sum, 'Conquerors of Wraeclast', profit);
+  assert.equal(clip.includes('Session: +6,50 div (+13,0 div/h)'), true);
+});
+
+test('v2.17.0 architecture: relaunch lock release, lazy preview, deduplicated broadcast, league & session IPCs, 3-tier overlay & ROI guides', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const readSrc = (f) => fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8');
+
+  const mainJs = readSrc('main.cjs');
+  const preloadJs = readSrc('preload.cjs');
+  const visionJs = readSrc('poe2Vision.js');
+  const scannerHtml = readSrc('scanner.html');
+  const overlayHtml = readSrc('overlay.html');
+  const summaryHtml = readSrc('summary.html');
+  const controlHtml = readSrc('control.html');
+  const roiSelectorHtml = readSrc('roi-selector.html');
+
+  // Critical reliability & performance fixes
+  assert.equal(
+    (mainJs.match(/app\.releaseSingleInstanceLock\(\)/g) || []).length >= 3,
+    true,
+    'main.cjs must release single-instance lock before every updater relaunch'
+  );
+  assert.equal(
+    /rebuildTrayMenu\(\)/.test(mainJs.slice(mainJs.indexOf('function registerSummaryHotkey'), mainJs.indexOf('function scheduleOcrIdleCleanup'))),
+    true,
+    'registerSummaryHotkey must refresh tray menu hotkey label'
+  );
+  assert.equal(/tabLabel:\s*resolvedDiagTabLabel/.test(mainJs) && /durationMs:\s*Number\(result\.durationMs\)/.test(mainJs), true);
+  assert.equal(/getPreviewUrl\(\)/.test(scannerHtml) && /previewCanvas/.test(scannerHtml), true, 'scanner.html must generate capture preview lazily via reusable canvas');
+  assert.equal(/sharedOcrCanvas/.test(visionJs), true, 'poe2Vision.js must reuse sharedOcrCanvas');
+
+  // League selector + Session Tracker IPC & UI
+  assert.equal(/exilelens:set-league/.test(mainJs) && /setLeague/.test(preloadJs), true);
+  assert.equal(/exilelens:start-session/.test(mainJs) && /startSession/.test(preloadJs), true);
+  assert.equal(/exilelens:reset-session/.test(mainJs) && /resetSession/.test(preloadJs), true);
+  assert.equal(/id="leagueSelect"/.test(controlHtml) && /id="sessionStartBtn"/.test(controlHtml) && /Wirklich leeren\?/.test(controlHtml), true);
+  assert.equal(/id="sessionStrip"/.test(summaryHtml) && /Escape/.test(summaryHtml), true);
+
+  // 3-tier overlay value hierarchy + Ritual best-pick highlight + ROI reference guides
+  assert.equal(/tier-low/.test(overlayHtml) && /tier-mid/.test(overlayHtml) && /tier-div/.test(overlayHtml) && /ritual-best/.test(overlayHtml), true);
+  assert.equal(/id="refGuides"/.test(roiSelectorHtml) && /renderReferenceGuides/.test(roiSelectorHtml), true);
+});
+
+
 
 
 

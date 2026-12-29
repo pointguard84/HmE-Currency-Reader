@@ -156,6 +156,32 @@
         margin-top: 1px;
         line-height: 1.2;
       }
+      .session-strip {
+        display: none;
+        padding: 5px 14px;
+        background: #10141d;
+        border-bottom: 1px solid #202634;
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 11px;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+        flex-shrink: 0;
+      }
+      .session-strip.active {
+        display: flex;
+      }
+      .session-val {
+        font-weight: 700;
+        color: #cfd5e3;
+      }
+      .session-val.pos { color: #67d192; }
+      .session-val.neg { color: #e2868e; }
+      .session-meta {
+        font-size: 10px;
+        color: #848b9e;
+      }
 
       .list-header {
         padding: 5px 14px;
@@ -328,6 +354,11 @@
         </div>
       </div>
 
+      <div class="session-strip" id="sessionStrip">
+        <span class="session-meta" id="sessionStripMeta">Farming-Session</span>
+        <span class="session-val" id="sessionStripVal">±0,00 div</span>
+      </div>
+
       <div class="list-header">
         <span>Top 15 Items &amp; Herkunft</span>
         <span>Summe (div)</span>
@@ -350,6 +381,11 @@
       let copyResetTimer = null;
 
       if (closeBtn && api) closeBtn.onclick = () => api.closeSummary();
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && api && typeof api.closeSummary === 'function') {
+          api.closeSummary();
+        }
+      });
 
       async function copyTextSafe(text) {
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -381,7 +417,8 @@
             helper && typeof helper.formatSummaryClipboardText === 'function'
               ? helper.formatSummaryClipboardText(
                   lastRenderedState.summary,
-                  lastRenderedState.priceCache?.league
+                  lastRenderedState.priceCache?.league,
+                  lastRenderedState.sessionDelta
                 )
               : '';
           if (!text) return;
@@ -445,6 +482,25 @@
         document.getElementById('grandDivMain').textContent = fmtDiv(summary.grandTotalDivine);
         document.getElementById('grandTabsSub').textContent =
           `${summary.scannedTabCount} Tabs · ${summary.totalUniqueItemCount} Items gesamt`;
+
+        const sessionStrip = document.getElementById('sessionStrip');
+        const sessionMeta = document.getElementById('sessionStripMeta');
+        const sessionVal = document.getElementById('sessionStripVal');
+        const sd = state.sessionDelta;
+        if (sessionStrip && sessionMeta && sessionVal) {
+          if (sd && sd.active) {
+            sessionStrip.classList.add('active');
+            const mins = Number(sd.elapsedMinutes) || 0;
+            const durText = mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins} min`;
+            sessionMeta.textContent = `Session (${durText})${sd.formattedRate ? ' · ' + sd.formattedRate : ''}`;
+            sessionVal.textContent = sd.formattedDelta;
+            sessionVal.className =
+              'session-val' +
+              (sd.deltaDivine > 0.005 ? ' pos' : sd.deltaDivine < -0.005 ? ' neg' : '');
+          } else {
+            sessionStrip.classList.remove('active');
+          }
+        }
 
         const shownLabel =
           items.length > 15

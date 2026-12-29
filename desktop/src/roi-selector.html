@@ -73,9 +73,36 @@
         color: #f6d5ce;
         border-color: rgba(217, 95, 79, 0.55);
       }
+      .ref-roi {
+        position: fixed;
+        pointer-events: none;
+        border: 1.5px dashed rgba(200, 155, 60, 0.65);
+        background: rgba(200, 155, 60, 0.04);
+      }
+      .ref-roi.ritual {
+        border-color: rgba(217, 95, 79, 0.72);
+        background: rgba(217, 95, 79, 0.05);
+      }
+      .ref-roi-label {
+        position: absolute;
+        top: 6px;
+        left: 8px;
+        font-size: 11px;
+        font-family: "JetBrains Mono", Consolas, monospace;
+        color: #f3e0b5;
+        background: rgba(10, 11, 16, 0.9);
+        border: 1px solid rgba(200, 155, 60, 0.45);
+        padding: 2px 7px;
+        border-radius: 3px;
+      }
+      .ref-roi.ritual .ref-roi-label {
+        color: #f6d5ce;
+        border-color: rgba(217, 95, 79, 0.55);
+      }
     </style>
   </head>
   <body>
+    <div id="refGuides"></div>
     <div id="hint">
       <strong id="hintBrand">EXILELENS</strong>
       <span id="hintCopy">Ziehe das Rechteck exakt über dein PoE2-Stash-Fenster (Special, Normal oder Quad) · ESC bricht ab</span>
@@ -86,6 +113,7 @@
       const api = window.exileLensDesktop;
       const sel = document.getElementById('selection');
       const dims = document.getElementById('dims');
+      const refGuides = document.getElementById('refGuides');
       const params = new URLSearchParams(window.location.search);
       const roiTarget = params.get('target') === 'ritual' ? 'ritual' : 'stash';
 
@@ -94,6 +122,45 @@
         document.getElementById('hintBrand').textContent = 'EXILELENS · RITUAL';
         document.getElementById('hintCopy').textContent =
           'Ziehe das Rechteck exakt über dein PoE2-Ritual-Fenster (Gunst / Angebote) · ESC bricht ab';
+      }
+
+      function renderReferenceGuides(state) {
+        if (!refGuides || !state?.config) return;
+        refGuides.textContent = '';
+        const vw = Math.max(1, window.innerWidth);
+        const vh = Math.max(1, window.innerHeight);
+
+        const boxes = [
+          { box: state.config.roi, cls: 'stash', label: 'Aktueller Stash-ROI' },
+          { box: state.config.ritualRoi, cls: 'ritual', label: 'Aktueller Ritual-ROI' },
+        ];
+        for (const item of boxes) {
+          const b = item.box;
+          if (!b) continue;
+          const hasNorm = Number.isFinite(b.nx) && Number.isFinite(b.ny) && b.nw > 0.02 && b.nh > 0.02;
+          const x = hasNorm ? Math.round(b.nx * vw) : Math.round(Number(b.x) || 0);
+          const y = hasNorm ? Math.round(b.ny * vh) : Math.round(Number(b.y) || 0);
+          const w = hasNorm ? Math.round(b.nw * vw) : Math.round(Number(b.width) || 0);
+          const h = hasNorm ? Math.round(b.nh * vh) : Math.round(Number(b.height) || 0);
+          if (w < 40 || h < 40) continue;
+
+          const el = document.createElement('div');
+          el.className = 'ref-roi ' + item.cls;
+          el.style.left = x + 'px';
+          el.style.top = y + 'px';
+          el.style.width = w + 'px';
+          el.style.height = h + 'px';
+          const lbl = document.createElement('span');
+          lbl.className = 'ref-roi-label';
+          lbl.textContent = `${item.label} (${w}×${h})`;
+          el.appendChild(lbl);
+          refGuides.appendChild(el);
+        }
+      }
+
+      window.__renderExileLensPreview = renderReferenceGuides;
+      if (api && typeof api.getState === 'function') {
+        api.getState().then(renderReferenceGuides).catch(() => {});
       }
 
       let startX = 0;
