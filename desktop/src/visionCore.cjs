@@ -108,20 +108,45 @@
   }
 
   /**
+   * Detects PoE2 Ritual Altar affordable slot backgrounds (standard indigo + hovered/brighter
+   * slate-blue cells) while rejecting warm stone, bronze frames, and bright text.
+   */
+  function isRitualAffordableSlotBg(r, g, b) {
+    if (isPoe2OccupiedSlotBg(r, g, b)) return true;
+    const bgDiff = b - g;
+    const grDiff = g - r;
+    return (
+      b >= r + 10 &&
+      bgDiff >= 5 &&
+      bgDiff >= grDiff &&
+      b >= r * 1.24 &&
+      b >= g * 1.12 &&
+      r <= 78 &&
+      g <= 86 &&
+      b >= 22 &&
+      b <= 165
+    );
+  }
+
+  /**
    * Detects PoE2 Ritual Altar unaffordable-item dark crimson/burgundy slot background
-   * (#1E0507 .. #78171C) — used for expensive Omens (>1d), Headhunter, Mageblood, etc.
-   * whenever the player does not yet have enough Tribute to buy them.
+   * (#1E0507 .. #AA2C30, including hovered crimson cells) — used for expensive Omens (>1d),
+   * Headhunter, Mageblood, etc. whenever the player does not yet have enough Tribute.
+   * Rejects warm orange-bronze stone (where g - b is large relative to r - g).
    */
   function isRitualCrimsonSlotBg(r, g, b) {
+    const rg = r - g;
+    const gb = g - b;
     return (
-      r >= g + 10 &&
-      r >= b + 10 &&
-      r >= g * 1.48 &&
-      r >= b * 1.48 &&
-      r >= 20 &&
-      r <= 148 &&
-      g <= 54 &&
-      b <= 54
+      rg >= 9 &&
+      r >= b + 9 &&
+      r >= g * 1.35 &&
+      r >= b * 1.35 &&
+      r >= 18 &&
+      r <= 172 &&
+      g <= 74 &&
+      b <= 74 &&
+      (gb <= 4 || rg >= gb * 2.8)
     );
   }
 
@@ -147,10 +172,10 @@
   function isRitualDeferredSlotBg(r, g, b) {
     return (
       r >= 24 &&
-      r <= 135 &&
+      r <= 148 &&
       g >= 16 &&
-      g <= 105 &&
-      b <= 42 &&
+      g <= 112 &&
+      b <= 46 &&
       r >= b + 14 &&
       g >= b + 8 &&
       r >= g &&
@@ -1043,39 +1068,57 @@
    * seams between neighboring Ritual slots, while leaving genuine multi-cell Uniques intact
    * (2x1 Headhunter/Mageblood belts, 2x3 Body Armours, 2x4 Weapons, 1x3/1x4 Wands, 2x2 Helms).
    */
-  function splitRitualBoxByDarkSeams(rgba, width, height, box, unitPx, depth = 0) {
+  function splitRitualBoxByDarkSeams(rgba, width, height, box, unitPx, rawMask = null, depth = 0) {
     if (depth >= 4 || !box || unitPx < 16) return [box];
     const minSub = Math.max(18, Math.round(unitPx * 0.72));
 
     function findBestSeam(axis) {
       const len = axis === 'x' ? box.w : box.h;
       const crossLen = axis === 'x' ? box.h : box.w;
-      if (len < Math.round(unitPx * 1.72) || crossLen < 16) return -1;
+      if (len < Math.round(unitPx * 1.65) || crossLen < 16) return -1;
 
-      const margin = Math.max(minSub, Math.round(unitPx * 0.78));
+      const margin = Math.max(minSub, Math.round(unitPx * 0.74));
+      const rimBand = Math.max(3, Math.floor(crossLen * 0.16));
       let bestPos = -1;
       let bestScore = -1;
       for (let off = margin; off <= len - margin; off++) {
-        let darkCount = 0;
+        let seamCount = 0;
         let samples = 0;
-        const step = Math.max(1, Math.floor(crossLen / 48));
-        for (let c = 2; c < crossLen - 2; c += step) {
+        let rimSeamCount = 0;
+        let rimSamples = 0;
+        const step = Math.max(1, Math.floor(crossLen / 56));
+        for (let c = 1; c < crossLen - 1; c += step) {
           const px = axis === 'x' ? box.x + off : box.x + c;
           const py = axis === 'x' ? box.y + c : box.y + off;
           if (px < 0 || px >= width || py < 0 || py >= height) continue;
-          const k = (py * width + px) * 4;
+          const idx = py * width + px;
+          const k = idx * 4;
           const lum = (rgba[k] * 77 + rgba[k + 1] * 150 + rgba[k + 2] * 29) >> 8;
+          const isRim = c <= rimBand || c >= crossLen - 1 - rimBand;
+          const isNotTinted = rawMask ? !rawMask[idx] : true;
+          const isSeamPx = isNotTinted && lum <= 52;
           samples++;
-          if (lum <= 24) darkCount++;
+          if (isSeamPx) seamCount++;
+          if (isRim) {
+            rimSamples++;
+            if (isSeamPx) rimSeamCount++;
+          }
         }
         if (samples < 8) continue;
-        const darkRatio = darkCount / samples;
-        // Require a crisp continuous dark border seam (>= 82% dark along full cross-section)
-        // so bright Belt/Armour/Weapon art is NEVER sliced!
-        if (darkRatio >= 0.82) {
-          const gridMod = (off % unitPx) / unitPx;
-          const gridBonus = gridMod <= 0.22 || gridMod >= 0.78 ? 0.12 : 0;
-          const score = darkRatio + gridBonus;
+        const seamRatio = seamCount / samples;
+        const rimSeamRatio = rimSamples > 0 ? rimSeamCount / rimSamples : seamRatio;
+        const gridMod = (off % unitPx) / unitPx;
+        const onGrid = gridMod <= 0.24 || gridMod >= 0.76;
+
+        // Adjacent 1x1 Ritual slots have a dark non-tinted metallic border cutting cleanly
+        // through BOTH outer rims (rimSeamRatio >= 0.75). Real multi-cell Uniques (2x1 Belt,
+        // 2x3 Armour, 2x4 Weapon) keep continuous slot-tint along their outer rims so they NEVER split!
+        const isCleanDivider =
+          (seamRatio >= 0.72 && rimSeamRatio >= 0.65) ||
+          (seamRatio >= 0.56 && rimSeamRatio >= 0.80 && onGrid);
+        if (isCleanDivider) {
+          const gridBonus = onGrid ? 0.14 : 0;
+          const score = seamRatio + rimSeamRatio * 0.25 + gridBonus;
           if (score > bestScore) {
             bestScore = score;
             bestPos = off;
@@ -1090,8 +1133,8 @@
       const left = { ...box, w: xSeam };
       const right = { ...box, x: box.x + xSeam, w: box.w - xSeam };
       return [
-        ...splitRitualBoxByDarkSeams(rgba, width, height, left, unitPx, depth + 1),
-        ...splitRitualBoxByDarkSeams(rgba, width, height, right, unitPx, depth + 1),
+        ...splitRitualBoxByDarkSeams(rgba, width, height, left, unitPx, rawMask, depth + 1),
+        ...splitRitualBoxByDarkSeams(rgba, width, height, right, unitPx, rawMask, depth + 1),
       ];
     }
 
@@ -1100,8 +1143,8 @@
       const top = { ...box, h: ySeam };
       const bot = { ...box, y: box.y + ySeam, h: box.h - ySeam };
       return [
-        ...splitRitualBoxByDarkSeams(rgba, width, height, top, unitPx, depth + 1),
-        ...splitRitualBoxByDarkSeams(rgba, width, height, bot, unitPx, depth + 1),
+        ...splitRitualBoxByDarkSeams(rgba, width, height, top, unitPx, rawMask, depth + 1),
+        ...splitRitualBoxByDarkSeams(rgba, width, height, bot, unitPx, rawMask, depth + 1),
       ];
     }
 
@@ -1117,53 +1160,72 @@
     const hu = h / Math.max(1, unitPx);
 
     // 2x1 Wide Belt (Headhunter, Mageblood, etc.)
-    if (ar >= 1.52 && ar <= 2.65 && wu >= 1.45 && wu <= 2.75 && hu >= 0.65 && hu <= 1.45) {
+    if (ar >= 1.50 && ar <= 2.68 && wu >= 1.42 && wu <= 2.80 && hu >= 0.62 && hu <= 1.48) {
       return { shape: 'wide', isLarge2x2: false };
     }
     // 1x1 Square (Omen, Currency, Ring, Amulet, Jewel, Fragment) OR 2x2 Square (Helmet, Gloves, Boots, Shield)
-    if (ar >= 0.72 && ar <= 1.38 && wu >= 0.65 && wu <= 2.65 && hu >= 0.65 && hu <= 2.65) {
-      const isLarge2x2 = wu >= 1.50 && hu >= 1.50;
+    if (ar >= 0.72 && ar <= 1.38 && wu >= 0.62 && wu <= 2.70 && hu >= 0.62 && hu <= 2.70) {
+      const isLarge2x2 = wu >= 1.48 && hu >= 1.48;
       return { shape: 'square', isLarge2x2 };
     }
     // 2x4 Two-Handed Weapon (Bow, Staff, Greatclub, Greatsword, Crossbow)
-    if (ar >= 0.38 && ar <= 0.64 && wu >= 1.45 && wu <= 2.65 && hu >= 3.20 && hu <= 4.75) {
+    if (ar >= 0.36 && ar <= 0.64 && wu >= 1.42 && wu <= 2.70 && hu >= 3.15 && hu <= 4.80) {
       return { shape: 'tall2x4', isLarge2x2: false };
     }
     // 2x3 Body Armour / Medium Shield / Weapon
-    if (ar >= 0.54 && ar <= 0.80 && wu >= 1.45 && wu <= 2.65 && hu >= 2.35 && hu < 3.45) {
+    if (ar >= 0.52 && ar <= 0.82 && wu >= 1.42 && wu <= 2.70 && hu >= 2.30 && hu < 3.48) {
       return { shape: 'tall2x3', isLarge2x2: false };
     }
     // 1x3 or 1x4 Narrow Weapon (Wand, Sceptre, Dagger, Quiver)
-    if (ar >= 0.19 && ar <= 0.46 && wu >= 0.65 && wu <= 1.45 && hu >= 2.40 && hu <= 4.75) {
+    if (ar >= 0.18 && ar <= 0.46 && wu >= 0.62 && wu <= 1.48 && hu >= 2.35 && hu <= 4.80) {
       return { shape: 'tallNarrow', isLarge2x2: false };
     }
     // 1x2 Tall Flask / 1x2 Weapon
-    if (ar >= 0.38 && ar <= 0.66 && wu >= 0.65 && wu <= 1.45 && hu >= 1.50 && hu <= 2.55) {
+    if (ar >= 0.38 && ar <= 0.68 && wu >= 0.62 && wu <= 1.48 && hu >= 1.46 && hu <= 2.58) {
       return { shape: 'tall', isLarge2x2: false };
     }
     return null;
   }
 
   /**
-   * Extracts occupied PoE2 Ritual Altar slots for a specific slot-background tint
-   * ('indigo' affordable, 'crimson' unaffordable, or 'amber' deferred).
+   * Builds a 3x3 dilated tint mask and extracts connected components (including small corner
+   * fragments caused by dense item icons filling 75-90% of a Ritual slot).
    */
-  function extractRitualSlotsForTint(rgba, width, height, bgPredicate, slotTint) {
-    const mask = new Uint8Array(width * height);
+  function extractRawRitualComponents(rgba, width, height, bgPredicate, slotTint) {
+    const rawMask = new Uint8Array(width * height);
     let maskHits = 0;
     for (let i = 0; i < width * height; i++) {
       const k = i * 4;
       if (bgPredicate(rgba[k], rgba[k + 1], rgba[k + 2])) {
-        mask[i] = 1;
+        rawMask[i] = 1;
         maskHits++;
       }
     }
-    if (maskHits < 120) return [];
+    if (maskHits < 90) return { rawMask, components: [] };
+
+    // 3x3 morphological dilation bridges 1-2px gaps where dense artwork touches slot borders
+    const mask = new Uint8Array(width * height);
+    for (let y = 1; y < height - 1; y++) {
+      const rowOff = y * width;
+      for (let x = 1; x < width - 1; x++) {
+        if (!rawMask[rowOff + x]) continue;
+        mask[rowOff - width + x - 1] = 1;
+        mask[rowOff - width + x] = 1;
+        mask[rowOff - width + x + 1] = 1;
+        mask[rowOff + x - 1] = 1;
+        mask[rowOff + x] = 1;
+        mask[rowOff + x + 1] = 1;
+        mask[rowOff + width + x - 1] = 1;
+        mask[rowOff + width + x] = 1;
+        mask[rowOff + width + x + 1] = 1;
+      }
+    }
 
     const visited = new Uint8Array(width * height);
     const queue = new Int32Array(width * height);
-    const rawBoxes = [];
+    const components = [];
     const minDim = Math.max(18, Math.floor(Math.min(width, height) * 0.045));
+    const fragMinDim = Math.max(7, Math.floor(minDim * 0.36));
 
     for (let y = 1; y < height - 1; y++) {
       const rowOff = y * width;
@@ -1192,45 +1254,99 @@
           if (cy + 1 < height && mask[cur + width] && !visited[cur + width]) { visited[cur + width] = 1; queue[tail++] = cur + width; }
         }
 
-        const bw = maxX - minX + 1;
-        const bh = maxY - minY + 1;
-        if (bw < minDim || bh < minDim) continue;
-        if (bw > width * 0.72 || bh > height * 0.85) continue;
-        const bgRatio = area / Math.max(1, bw * bh);
-        // Occupied slots have art in center so bgRatio is typically 0.14..0.88
-        if (bgRatio < 0.10 || bgRatio > 0.96) continue;
-        rawBoxes.push({ x: minX, y: minY, w: bw, h: bh, bgRatio, slotTint });
+        // Trim 1px dilation padding back to exact pixel bounds
+        const bx = Math.min(width - 1, minX + 1);
+        const by = Math.min(height - 1, minY + 1);
+        const bw = Math.max(1, maxX - minX - 1);
+        const bh = Math.max(1, maxY - minY - 1);
+        if (bw < fragMinDim && bh < fragMinDim) continue;
+        if (area < 20) continue;
+        if (bw > width * 0.75 || bh > height * 0.88) continue;
+        const bgRatio = area / Math.max(1, (maxX - minX + 1) * (maxY - minY + 1));
+        if (bgRatio < 0.08 || bgRatio > 0.99) continue;
+        components.push({ x: bx, y: by, w: bw, h: bh, bgRatio, slotTint });
       }
     }
 
-    if (rawBoxes.length === 0) return [];
+    return { rawMask, components };
+  }
 
-    // Estimate 1x1 Ritual grid unit size from near-square small boxes (or fallback to width / 9.5)
-    const sqSides = [];
-    const maxSingle = Math.min(130, width * 0.19);
-    for (const b of rawBoxes) {
-      const ar = b.w / Math.max(1, b.h);
-      if (ar >= 0.78 && ar <= 1.28 && b.w >= minDim && b.w <= maxSingle) {
-        sqSides.push((b.w + b.h) / 2);
+  /**
+   * Reassembles sub-unit corner/edge fragments of dense Ritual slots (e.g. Omens, Currency Orbs,
+   * Rings, Shields) back into single slot boxes without ever merging full adjacent 1x1 slots.
+   */
+  function mergeRitualTintFragments(components, unitPx) {
+    if (!components || components.length <= 1) return components || [];
+    const boxes = components.map((c) => ({ ...c }));
+    const maxSingle = unitPx * 1.24;
+    let changed = true;
+    let passes = 0;
+
+    while (changed && passes < 6) {
+      changed = false;
+      passes++;
+      for (let i = 0; i < boxes.length; i++) {
+        const a = boxes[i];
+        if (!a) continue;
+        for (let j = i + 1; j < boxes.length; j++) {
+          const b = boxes[j];
+          if (!b) continue;
+          const aSub = a.w < unitPx * 0.82 || a.h < unitPx * 0.82;
+          const bSub = b.w < unitPx * 0.82 || b.h < unitPx * 0.82;
+          if (!aSub && !bSub) continue;
+
+          const nx0 = Math.min(a.x, b.x);
+          const ny0 = Math.min(a.y, b.y);
+          const nx1 = Math.max(a.x + a.w, b.x + b.w);
+          const ny1 = Math.max(a.y + a.h, b.y + b.h);
+          const nw = nx1 - nx0;
+          const nh = ny1 - ny0;
+
+          // Allow merging corner fragments belonging to the same 1x1 cell (or a thin fragment
+          // into its parent multi-cell Unique slot)
+          const fitsOneCell = nw <= maxSingle && nh <= maxSingle;
+          const fitsParent2x1 =
+            nw <= unitPx * 2.24 &&
+            nh <= maxSingle &&
+            (a.w > unitPx * 1.35 || b.w > unitPx * 1.35 || (aSub && bSub && nw <= maxSingle));
+          const fitsParentTall =
+            nw <= unitPx * 2.24 &&
+            nh <= unitPx * 4.24 &&
+            ((a.h > unitPx * 1.35 && nw <= Math.max(a.w, unitPx * 1.2) + unitPx * 0.25) ||
+              (b.h > unitPx * 1.35 && nw <= Math.max(b.w, unitPx * 1.2) + unitPx * 0.25));
+
+          if (fitsOneCell || fitsParent2x1 || fitsParentTall) {
+            a.x = nx0;
+            a.y = ny0;
+            a.w = nw;
+            a.h = nh;
+            boxes[j] = null;
+            changed = true;
+          }
+        }
       }
     }
-    sqSides.sort((a, b) => a - b);
-    const estUnit =
-      sqSides.length >= 2
-        ? sqSides[Math.floor(sqSides.length * 0.35)]
-        : sqSides.length === 1
-          ? sqSides[0]
-          : Math.max(26, Math.min(110, Math.round(width / 9.5)));
+    return boxes.filter(Boolean);
+  }
 
-    const splitBoxes = [];
-    for (const b of rawBoxes) {
-      const parts = splitRitualBoxByDarkSeams(rgba, width, height, b, estUnit, 0);
+  /**
+   * Finalizes raw components of one tint using the shared cross-tint `unitSlotPx`.
+   */
+  function finalizeRitualTintBoxes(rgba, width, height, components, rawMask, slotTint, estUnit) {
+    if (!components || components.length === 0) return [];
+    const minDim = Math.max(18, Math.floor(Math.min(width, height) * 0.045));
+    const merged = mergeRitualTintFragments(components, estUnit);
+    const out = [];
+
+    for (const b of merged) {
+      if (b.w < minDim || b.h < minDim) continue;
+      const parts = splitRitualBoxByDarkSeams(rgba, width, height, b, estUnit, rawMask, 0);
       for (const p of parts) {
         if (p.w < minDim || p.h < minDim) continue;
         const cls = classifyRitualSlotShape(p.w, p.h, estUnit);
         if (!cls) continue;
         if (!hasBrightArtInRgba(rgba, width, height, p)) continue;
-        splitBoxes.push({
+        out.push({
           x: p.x,
           y: p.y,
           w: p.w,
@@ -1242,18 +1358,18 @@
         });
       }
     }
-    return splitBoxes;
+    return out;
   }
 
   /**
    * Dedicated PoE2 Ritual Altar Favours slot detector.
    * Simultaneously detects:
-   * - Affordable blue/indigo slots
+   * - Affordable blue/indigo + hovered slate-blue slots
    * - Unaffordable dark crimson/red slots (critical for expensive Omens > 1d, Headhunter, Mageblood!)
    * - Deferred amber/gold slots
-   * While preserving ALL multi-cell Unique shapes intact (2x1 Belts, 2x3 Body Armours, 2x4 Weapons,
-   * 1x3/1x4 Wands, 2x2 Helmets/Gloves/Boots, 1x2 Flasks, 1x1 Omens/Rings/Currency) and supporting
-   * Windows 11 HDR linear-to-sRGB recovery.
+   * Shares ONE unified `unitSlotPx` across all tints, merges dense-icon corner fragments via 3x3
+   * dilation + fragment stitching, splits touching same-tint slots across real dark grid dividers,
+   * and preserves ALL multi-cell Unique shapes intact (2x1, 2x2, 1x2, 1x3, 1x4, 2x3, 2x4).
    */
   function detectRitualSlotsFromRgba(rgba, width, height) {
     if (!rgba || width < 64 || height < 64) {
@@ -1277,7 +1393,7 @@
     for (let i = 0; i < width * height; i += step) {
       const k = i * 4;
       const r = rgba[k], g = rgba[k + 1], b = rgba[k + 2];
-      if (isPoe2OccupiedSlotBg(r, g, b) || isRitualCrimsonSlotBg(r, g, b)) srgbHits++;
+      if (isRitualAffordableSlotBg(r, g, b) || isRitualCrimsonSlotBg(r, g, b)) srgbHits++;
       else if (isLinearDarkenedIndigoBg(r, g, b) || isRitualLinearDarkCrimsonBg(r, g, b)) linearHits++;
     }
 
@@ -1291,22 +1407,57 @@
       recoveredTransfer = 'linear-to-srgb';
     }
 
-    const indigoSlots = extractRitualSlotsForTint(workRgba, width, height, isPoe2OccupiedSlotBg, 'indigo');
-    const crimsonSlots = extractRitualSlotsForTint(workRgba, width, height, isRitualCrimsonSlotBg, 'crimson');
-    const amberSlots = extractRitualSlotsForTint(workRgba, width, height, isRitualDeferredSlotBg, 'amber');
+    // 1) Extract raw dilated components for ALL three Ritual slot tints first
+    const indigoRaw = extractRawRitualComponents(workRgba, width, height, isRitualAffordableSlotBg, 'indigo');
+    const crimsonRaw = extractRawRitualComponents(workRgba, width, height, isRitualCrimsonSlotBg, 'crimson');
+    const amberRaw = extractRawRitualComponents(workRgba, width, height, isRitualDeferredSlotBg, 'amber');
+
+    // 2) Estimate ONE unified 1x1 unitSlotPx across ALL tints combined (prevents crimson-only
+    //    multi-cell Uniques from getting mis-measured when all 1x1 items are indigo!)
+    const minDim = Math.max(18, Math.floor(Math.min(width, height) * 0.045));
+    const maxSingle = Math.min(135, width * 0.20);
+    const allRawComps = [...indigoRaw.components, ...crimsonRaw.components, ...amberRaw.components];
+    const sqSides = [];
+    for (const c of allRawComps) {
+      const ar = c.w / Math.max(1, c.h);
+      if (ar >= 0.78 && ar <= 1.28 && c.w >= minDim && c.w <= maxSingle) {
+        sqSides.push((c.w + c.h) / 2);
+      }
+    }
+    sqSides.sort((a, b) => a - b);
+    const estUnit =
+      sqSides.length >= 2
+        ? sqSides[Math.floor(sqSides.length * 0.35)]
+        : sqSides.length === 1
+          ? sqSides[0]
+          : Math.max(26, Math.min(110, Math.round(width / 9.5)));
+
+    // 3) Merge sub-unit fragments, split touching same-tint slots across dark dividers, classify shapes
+    const indigoSlots = finalizeRitualTintBoxes(
+      workRgba, width, height, indigoRaw.components, indigoRaw.rawMask, 'indigo', estUnit
+    );
+    const crimsonSlots = finalizeRitualTintBoxes(
+      workRgba, width, height, crimsonRaw.components, crimsonRaw.rawMask, 'crimson', estUnit
+    );
+    const amberSlots = finalizeRitualTintBoxes(
+      workRgba, width, height, amberRaw.components, amberRaw.rawMask, 'amber', estUnit
+    );
 
     let combined = [...indigoSlots, ...crimsonSlots, ...amberSlots];
     let passName = recoveredRgba ? 'ritual-linear-srgb-recovered' : 'ritual-multi-tint';
 
     if (combined.length === 0) {
-      const relaxed = extractRitualSlotsForTint(workRgba, width, height, isRelaxedOccupiedSlotBg, 'indigo');
+      const relaxedRaw = extractRawRitualComponents(workRgba, width, height, isRelaxedOccupiedSlotBg, 'indigo');
+      const relaxed = finalizeRitualTintBoxes(
+        workRgba, width, height, relaxedRaw.components, relaxedRaw.rawMask, 'indigo', estUnit
+      );
       if (relaxed.length > 0) {
         combined = relaxed;
         passName = 'ritual-relaxed-tint';
       }
     }
 
-    // Deduplicate overlapping boxes across tint passes (prefer indigo > crimson > amber, or larger area)
+    // Deduplicate overlapping boxes across tint passes (prefer larger area, then indigo > crimson > amber)
     const tintPriority = { indigo: 3, crimson: 2, amber: 1 };
     combined.sort((a, b) => {
       const areaDiff = b.w * b.h - a.w * a.h;
@@ -1344,7 +1495,7 @@
     const unitSlotPx =
       sqSizes.length > 0
         ? Math.round(sqSizes[Math.floor(sqSizes.length / 2)])
-        : Math.max(28, Math.min(96, Math.round(width / 9.5)));
+        : Math.round(estUnit);
 
     return {
       slots: deduped,
@@ -3313,28 +3464,37 @@
     const isStrongStructural =
       (Number(opts.rawScore) || 0) >= 0.76 && (Number(opts.gradScore) || 0) >= 0.54;
     const maxChromaDist = isTintedRitualSlot
-      ? 0.295
+      ? 0.39
       : isRelaxedColorPass
         ? 0.25
         : isRitual
-          ? 0.205
+          ? 0.22
           : isStrongStructural
             ? 0.195
             : opts.matchesConsensusTab
               ? 0.172
               : 0.165;
     const minHueCos = isTintedRitualSlot
-      ? 0.48
+      ? 0.28
       : isRelaxedColorPass
         ? 0.65
         : isRitual
-          ? 0.74
+          ? 0.72
           : opts.matchesConsensusTab
             ? 0.82
             : 0.85;
     const requireHueCheck = sSat >= 24 && tSat >= 24;
+    // Under PoE2's red unaffordable Ritual tint, blue/cyan/silver icons can hue-flip completely
+    // toward red (chromaDist ~0.8..1.1); trust structural + 2D edge-gradient agreement when contours match.
+    const tintedStructuralBypass =
+      isTintedRitualSlot &&
+      chromaDist <= 1.25 &&
+      (Number(opts.rawScore) || 0) >= 0.52 &&
+      (Number(opts.gradScore) || 0) >= 0.30;
 
-    const compatible = chromaDist <= maxChromaDist && (!requireHueCheck || hueCos >= minHueCos);
+    const compatible =
+      tintedStructuralBypass ||
+      (chromaDist <= maxChromaDist && (!requireHueCheck || hueCos >= minHueCos));
     return {
       compatible,
       chromaDist: Number(chromaDist.toFixed(4)),
@@ -3415,31 +3575,31 @@
     }
 
     if (isRitual) {
-      const tintSlack = isTintedRitualSlot ? 0.035 : 0;
+      const tintSlack = isTintedRitualSlot ? 0.045 : 0;
       if (isMultiCellUnique) {
-        if (fgScore < 0.42 - tintSlack || fullScore < 0.42 - tintSlack || gradScore < 0.24) {
+        if (fgScore < 0.40 - tintSlack || fullScore < 0.40 - tintSlack || gradScore < 0.22) {
           return { accepted: false, reason: 'low-ritual-unique-component' };
         }
         const ok =
-          rawScore >= 0.56 - tintSlack ||
-          (rawScore >= 0.49 - tintSlack && (rawMargin >= 0.04 || sameCategoryRunnerUp) && gradScore >= 0.28);
+          rawScore >= 0.53 - tintSlack ||
+          (rawScore >= 0.46 - tintSlack && (rawMargin >= 0.035 || sameCategoryRunnerUp) && gradScore >= 0.26);
         return { accepted: ok, reason: ok ? 'ok-ritual-unique' : 'low-ritual-unique-score' };
       }
       if (isRitualOmen) {
-        if (fgScore < 0.43 - tintSlack || fullScore < 0.43 - tintSlack || gradScore < 0.25) {
+        if (fgScore < 0.40 - tintSlack || fullScore < 0.40 - tintSlack || gradScore < 0.22) {
           return { accepted: false, reason: 'low-ritual-omen-component' };
         }
         const ok =
-          rawScore >= 0.56 - tintSlack ||
-          (rawScore >= 0.49 - tintSlack && (rawMargin >= 0.035 || sameCategoryRunnerUp) && gradScore >= 0.28);
+          rawScore >= 0.53 - tintSlack ||
+          (rawScore >= 0.46 - tintSlack && (rawMargin >= 0.03 || sameCategoryRunnerUp) && gradScore >= 0.26);
         return { accepted: ok, reason: ok ? 'ok-ritual-omen' : 'low-ritual-omen-score' };
       }
-      if (fgScore < 0.48 - tintSlack || fullScore < 0.47 - tintSlack || gradScore < 0.30) {
+      if (fgScore < 0.43 - tintSlack || fullScore < 0.43 - tintSlack || gradScore < 0.26) {
         return { accepted: false, reason: 'low-ritual-component' };
       }
       const ok =
-        rawScore >= 0.62 - tintSlack ||
-        (rawScore >= 0.54 - tintSlack && (rawMargin >= 0.055 || sameCategoryRunnerUp) && gradScore >= 0.34);
+        rawScore >= 0.56 - tintSlack ||
+        (rawScore >= 0.49 - tintSlack && (rawMargin >= 0.035 || sameCategoryRunnerUp) && gradScore >= 0.29);
       return { accepted: ok, reason: ok ? 'ok-ritual-item' : 'low-ritual-score' };
     }
 
@@ -3673,6 +3833,7 @@
   return {
     isPoe2OccupiedSlotBg,
     isLinearDarkenedIndigoBg,
+    isRitualAffordableSlotBg,
     isRitualCrimsonSlotBg,
     isRitualLinearDarkCrimsonBg,
     isRitualDeferredSlotBg,

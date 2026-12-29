@@ -16,7 +16,7 @@ const ALLOWED_UPDATE_HOSTS = new Set([
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
 ]);
-const UPDATER_UA = 'ExileLens-PoE2-Desktop/2.18.0';
+const UPDATER_UA = 'ExileLens-PoE2-Desktop/2.19.0';
 
 /**
  * Strictly validates a GitHub "owner/repo" slug and branch name to prevent
@@ -186,7 +186,7 @@ async function checkForBranchCommitUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.18.0',
+  currentVersion = '2.19.0',
   mode = 'zip',
   fetchImpl = fetch,
 }) {
@@ -208,7 +208,7 @@ async function checkForBranchCommitUpdate({
     });
     const rateRemaining = typeof res.headers?.get === 'function' ? res.headers.get('x-ratelimit-remaining') : null;
     if (res.status === 403 && rateRemaining === '0') {
-      throw new Error('GitHub API-Limit erreicht (60 Anfragen/Std). Bitte in einigen Minuten erneut prüfen.');
+      throw new Error('Update-Server-Limit erreicht. Bitte in einigen Minuten erneut prüfen.');
     }
     if (res.status === 404 || res.status === 403) {
       return {
@@ -221,17 +221,17 @@ async function checkForBranchCommitUpdate({
         currentSha,
         currentVersion,
         commitMessage:
-          'Repository privat oder Branch nicht gefunden — Auto-Updater aktiviert sich automatisch, sobald es auf Public steht.',
+          'Update-Quelle aktuell nicht erreichbar — Auto-Updater prüft automatisch erneut.',
         checkedAt: new Date().toISOString(),
       };
     }
     if (!res.ok) {
-      throw new Error(`GitHub API HTTP ${res.status} (${valid.repo}@${valid.branch})`);
+      throw new Error(`Update-Server meldete HTTP ${res.status}`);
     }
     const data = await res.json();
     const remoteSha = String(data?.sha || '').trim();
     if (!/^[a-f0-9]{40}$/i.test(remoteSha)) {
-      throw new Error('Unerwartete GitHub-Antwort (fehlende Commit-SHA).');
+      throw new Error('Unerwartete Update-Antwort.');
     }
 
     const commitMessage = String(data?.commit?.message || '').split('\n')[0].trim();
@@ -310,7 +310,7 @@ async function checkForPortableExeUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.18.0',
+  currentVersion = '2.19.0',
   fetchImpl = fetch,
 }) {
   const valid = validateGitConfig(repo, branch);
@@ -362,7 +362,7 @@ async function checkForPortableExeUpdate({
         };
       }
     } else if (res.status !== 404 && res.status !== 403) {
-      throw new Error(`GitHub Releases API HTTP ${res.status} (${valid.repo})`);
+      throw new Error(`Update-Server meldete HTTP ${res.status}`);
     }
   } catch (err) {
     if (err.name !== 'AbortError' && !String(err.message || '').includes('HTTP 404')) {
@@ -558,7 +558,7 @@ async function checkForGitUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.18.0',
+  currentVersion = '2.19.0',
   appDir = null,
   isPackaged = false,
   fetchImpl = fetch,

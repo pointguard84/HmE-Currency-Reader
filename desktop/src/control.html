@@ -600,7 +600,7 @@
 
       <div class="status-line" id="statusBar">
         <span id="statusText">Standby — Overlay erscheint automatisch beim Öffnen des Stash (Summary per Button oder F9).</span>
-        <span class="mono" id="versionTag">v2.18.0 · 100% Lokal</span>
+        <span class="mono" id="versionTag">v2.19.0 · 100% Lokal</span>
       </div>
 
       <section class="workspace">
@@ -724,25 +724,8 @@
 
         <div class="panel">
           <div class="section-head" style="margin-bottom:0;">
-            <h2>Git Auto-Updater</h2>
-            <span id="updaterModeTag">GitHub Sync</span>
-          </div>
-          <div class="field-row">
-            <input
-              type="text"
-              id="gitRepoInput"
-              class="repo-input"
-              placeholder="pointguard84/HmE-Currency-Reader"
-              aria-label="GitHub Repository"
-            />
-            <input
-              type="text"
-              id="gitBranchInput"
-              class="branch-input"
-              placeholder="main"
-              aria-label="Git Branch"
-            />
-            <button id="saveUpdaterBtn">Speichern</button>
+            <h2>Auto-Updater</h2>
+            <span id="updaterModeTag">Automatisch</span>
           </div>
           <div class="panel-row">
             <label class="check-label">
@@ -755,7 +738,7 @@
             </div>
           </div>
           <div class="update-status" id="updateStatusText">
-            Prüft beim App-Start automatisch auf neue Versionen (Git-Push oder Portable .exe Release) und installiert diese selbstständig.
+            Prüft beim App-Start automatisch auf neue Versionen und installiert diese selbstständig.
           </div>
         </div>
       </section>
@@ -890,17 +873,8 @@
           const tab = lastState.tabsCache?.[lastState.activeTabId];
           api.clearTab(lastState.activeTabId, tab?.activeSubTab);
         };
-        document.getElementById('saveUpdaterBtn').onclick = () => {
-          api.saveUpdaterConfig({
-            repo: document.getElementById('gitRepoInput').value,
-            branch: document.getElementById('gitBranchInput').value || 'main',
-            autoUpdateOnPush: document.getElementById('autoUpdateCheck').checked,
-          });
-        };
         document.getElementById('autoUpdateCheck').onchange = () => {
           api.saveUpdaterConfig({
-            repo: document.getElementById('gitRepoInput').value,
-            branch: document.getElementById('gitBranchInput').value || 'main',
             autoUpdateOnPush: document.getElementById('autoUpdateCheck').checked,
           });
         };
@@ -973,7 +947,7 @@
           `Liga: ${p.league || 'Lädt...'} · ${catCount} Kategorien aktiv · Preise in Divine · Stündlicher Sync` +
           (p.offlineFallback ? ' · Offline-Cache aktiv' : '');
         document.getElementById('versionTag').textContent =
-          `v${state.appVersion || '2.18.0'} · 100% Lokal`;
+          `v${state.appVersion || '2.19.0'} · 100% Lokal`;
 
         document.getElementById('kpiTotalDiv').textContent = fmtDiv(sum.grandTotalDivine || 0);
         document.getElementById('kpiTotalTabs').textContent =
@@ -1165,21 +1139,19 @@
           }
         }
 
-        // Auto-Updater UI
+        // Auto-Updater UI (Update-Quelle bleibt im Hintergrund verborgen)
         const updCfg = state.config?.updater || {};
         if (!updaterInputsInitialized) {
-          document.getElementById('gitRepoInput').value = updCfg.repo || '';
-          document.getElementById('gitBranchInput').value = updCfg.branch || 'main';
           document.getElementById('autoUpdateCheck').checked = updCfg.autoUpdateOnPush !== false;
           updaterInputsInitialized = true;
         }
         const uState = state.updateState || {};
         document.getElementById('updaterModeTag').textContent =
           uState.mode === 'portable-exe'
-            ? 'Portable .exe Release'
+            ? 'Portable .exe'
             : uState.mode === 'portable-hotpatch'
-              ? 'GitHub Live-Sync (main)'
-              : 'GitHub Auto-Sync';
+              ? 'Live-Sync'
+              : 'Automatisch';
         const uText = document.getElementById('updateStatusText');
         uText.textContent = uState.message || 'Auto-Updater bereit.';
         uText.className =

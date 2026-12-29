@@ -40,9 +40,9 @@ const {
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.18.0';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.19.0';
   } catch {
-    return '2.18.0';
+    return '2.19.0';
   }
 })();
 
@@ -284,9 +284,17 @@ function buildStatePayload({ includeFullPrices = false } = {}) {
   const itemCount = Object.keys(priceCache?.prices || {}).length;
   const summary = buildOverOneDivineSummary(tabsCache, divineRate);
   const sessionDelta = computeSessionDelta(summary, config?.sessionBaseline || null);
+  const safeConfig = config
+    ? {
+        ...config,
+        updater: {
+          autoUpdateOnPush: config?.updater?.autoUpdateOnPush !== false,
+        },
+      }
+    : config;
   return {
     appVersion: PKG_VERSION,
-    config,
+    config: safeConfig,
     displays: allDisplays.map((d, idx) => ({
       id: d.id,
       index: idx + 1,
@@ -539,7 +547,7 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
       ...updateState,
       status: 'idle',
       hasUpdate: false,
-      message: 'Noch kein GitHub-Repository hinterlegt (Format: benutzername/repo).',
+      message: 'Auto-Updater ist aktuell nicht konfiguriert.',
     };
     broadcastState({ includeOverlay: false, includeScanner: false });
     return updateState;
@@ -548,9 +556,7 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
   updateState = {
     ...updateState,
     status: 'checking',
-    message: app.isPackaged
-      ? `Prüfe GitHub (${repo}@${branch} & Releases) auf neue Version...`
-      : `Prüfe GitHub (${repo}@${branch}) auf neue Versionen...`,
+    message: 'Prüfe auf neue Version...',
   };
   broadcastState({ includeOverlay: false, includeScanner: false });
 
@@ -583,7 +589,7 @@ async function runGitUpdateCheck({ autoInstallIfEnabled = false } = {}) {
       hasUpdate: false,
       assetDownloadUrl: null,
       checkedAt: res.checkedAt,
-      message: `${repo} noch privat — Auto-Updater startet automatisch, sobald das Repo auf Public steht.`,
+      message: 'Update-Quelle aktuell nicht erreichbar — Auto-Updater prüft automatisch erneut.',
     };
     broadcastState({ includeOverlay: false, includeScanner: false });
     return updateState;
@@ -640,8 +646,8 @@ async function runGitUpdateInstall() {
     status: 'updating',
     message:
       app.isPackaged && updateState.assetDownloadUrl
-        ? `Lade neue Portable .exe von ${repo} herunter & installiere...`
-        : `Lade & installiere Update von ${repo}@${branch}...`,
+        ? 'Lade neue Portable .exe herunter & installiere...'
+        : 'Lade & installiere Update...',
   };
   broadcastState({ includeOverlay: false, includeScanner: false });
 
@@ -689,7 +695,7 @@ async function runGitUpdateInstall() {
         ...updateState,
         status: 'up-to-date',
         hasUpdate: false,
-        message: `Update (${verTag}) direkt von GitHub installiert — starte ExileLens neu...`,
+        message: `Update (${verTag}) installiert — starte ExileLens neu...`,
       };
       broadcastState({ includeOverlay: false, includeScanner: false });
 
@@ -1154,7 +1160,7 @@ function createSystemTray() {
         },
       },
       { label: 'poe.ninja Preise jetzt aktualisieren', click: () => refreshPricesFromPoeNinja() },
-      { label: 'Git-Updates prüfen', click: () => runGitUpdateCheck({ autoInstallIfEnabled: true }) },
+      { label: 'Nach Updates prüfen', click: () => runGitUpdateCheck({ autoInstallIfEnabled: true }) },
       { type: 'separator' },
       {
         label: 'Beenden',
@@ -2432,11 +2438,29 @@ ipcMain.handle('exilelens:clear-all-tabs', () => {
   return true;
 });
 
-// Git Auto-Updater IPC Handlers
+// Auto-Updater IPC Handlers
 ipcMain.handle('exilelens:save-updater-config', async (_evt, payload) => {
-  const repoRaw = String(payload?.repo || '').trim();
-  const branchRaw = String(payload?.branch || 'main').trim() || 'main';
   const autoUpdateOnPush = Boolean(payload?.autoUpdateOnPush);
+  const hasExplicitRepo = Object.prototype.hasOwnProperty.call(payload || {}, 'repo');
+  const hasExplicitBranch = Object.prototype.hasOwnProperty.call(payload || {}, 'branch');
+
+  if (!hasExplicitRepo && !hasExplicitBranch) {
+    config.updater = {
+      ...config.updater,
+      autoUpdateOnPush,
+    };
+    writeJsonSafe(paths.config, config);
+    broadcastState({ includeOverlay: false, includeScanner: false });
+    if (autoUpdateOnPush) {
+      await runGitUpdateCheck({ autoInstallIfEnabled: true });
+    }
+    return { ok: true };
+  }
+
+  const repoRaw = String(hasExplicitRepo ? payload?.repo || '' : config?.updater?.repo || '').trim();
+  const branchRaw = String(
+    hasExplicitBranch ? payload?.branch || 'main' : config?.updater?.branch || 'main'
+  ).trim() || 'main';
 
   if (!repoRaw) {
     config.updater = {

@@ -2603,6 +2603,175 @@ test('visionCore v2.18.0: Ritual confidence & color gates accept crimson Ritual 
   assert.equal(/slot-callout/.test(overlayHtml) && /chase-belt/.test(overlayHtml) && /expensive-omen/.test(overlayHtml) && /classifySpecialItemHighlight/.test(overlayHtml), true);
 });
 
+// =========================================================================
+// 21. v2.19.0 Upgrades: Hidden Update Path, Fixed poecdn Grid Dim Regex,
+//     Dense/Touching/Hovered Ritual Slot Detection & Crimson Hue-Flip Fix
+// =========================================================================
+test('v2.19.0: update path/repo/branch is completely hidden from all user-facing UI & messages while config.default.json stays functional', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const readDesktop = (f) => fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8');
+
+  const controlHtml = readDesktop('control.html');
+  const mainJs = readDesktop('main.cjs');
+  const updaterJs = readDesktop('updater.cjs');
+  const webAppTsx = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'App.tsx'), 'utf8');
+
+  // 1) Zero repo/branch inputs or path strings in control.html and web portal App.tsx
+  assert.equal(/gitRepoInput|gitBranchInput|saveUpdaterBtn/.test(controlHtml), false, 'control.html must not expose repo/branch input fields');
+  assert.equal(/pointguard84|HmE-Currency-Reader/i.test(controlHtml), false, 'control.html must not contain repo path');
+  assert.equal(/pointguard84|HmE-Currency-Reader/i.test(webAppTsx), false, 'src/App.tsx must not display repo path');
+
+  // 2) main.cjs masks config.updater.repo/branch in renderer state and preserves hidden repo on autoUpdate toggle
+  assert.equal(/const safeConfig\s*=/.test(mainJs), true, 'main.cjs must sanitize config.updater before sending state to renderer');
+  assert.equal(/hasExplicitRepo/.test(mainJs), true, 'save-updater-config must preserve hidden repo when omitted');
+  assert.equal(/\$\{repo\}|\$\{branch\}/.test(mainJs), false, 'main.cjs user-facing messages must never interpolate repo or branch');
+
+  // 3) updater.cjs errors never expose repo/branch
+  assert.equal(/\(\$\{valid\.repo\}/.test(updaterJs), false, 'updater.cjs error messages must not expose repo/branch');
+
+  // 4) Hidden default config still preserves valid updater repo so silent auto-updates continue working
+  const defaultCfg = require('../config.default.json');
+  assert.equal(updater.validateGitConfig(defaultCfg.updater.repo, defaultCfg.updater.branch).ok, true);
+});
+
+test('poeNinja v2.19.0: parsePoecdnGridDims accurately decodes REAL web.poecdn.com multi-segment URLs without greedy slash bug', () => {
+  // Real multi-segment URLs from live poe.ninja PoE2 API (contain /<hash>/<filename>.png after base64!)
+  const realHeadhunter =
+    'https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQmVsdHMvSGVhZGh1bnRlciIsInciOjIsImgiOjEsInNjYWxlIjoxLCJyZWFsbSI6InBvZTIifV0/24accb4eec/Headhunter.png';
+  const real2x2Helm =
+    'https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQXJtb3Vycy9IZWxtZXRzL1Rlc3QiLCJ3IjoyLCJoIjoyLCJzY2FsZSI6MSwicmVhbG0iOiJwb2UyIn1d/9a8b7c6d5e/Helm.png';
+  const real2x3Armour =
+    'https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQXJtb3Vycy9Cb2R5QXJtb3Vycy9UZXN0IiwidyI6MiwiaCI6Mywic2NhbGUiOjEsInJlYWxtIjoicG9lMiJ9XQ/1122334455/Armour.png';
+  const real2x4Bow =
+    'https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvV2VhcG9ucy9Ud29IYW5kV2VhcG9ucy9Cb3dzL1Rlc3QiLCJ3IjoyLCJoIjo0LCJzY2FsZSI6MSwicmVhbG0iOiJwb2UyIn1d/aabbccddee/Bow.png';
+  const real1x3Wand =
+    'https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvV2VhcG9ucy9PbmVIYW5kV2VhcG9ucy9XYW5kcy9UZXN0IiwidyI6MSwiaCI6Mywic2NhbGUiOjEsInJlYWxtIjoicG9lMiJ9XQ/5566778899/Wand.png';
+
+  assert.deepEqual(poeNinja.parsePoecdnGridDims(realHeadhunter, 'auto'), { gridW: 2, gridH: 1, aspect: 'wide' });
+  assert.deepEqual(poeNinja.parsePoecdnGridDims(real2x2Helm, 'auto'), { gridW: 2, gridH: 2, aspect: 'square' });
+  assert.deepEqual(poeNinja.parsePoecdnGridDims(real2x3Armour, 'auto'), { gridW: 2, gridH: 3, aspect: 'tall2x3' });
+  assert.deepEqual(poeNinja.parsePoecdnGridDims(real2x4Bow, 'auto'), { gridW: 2, gridH: 4, aspect: 'tall2x4' });
+  assert.deepEqual(poeNinja.parsePoecdnGridDims(real1x3Wand, 'auto'), { gridW: 1, gridH: 3, aspect: 'tallNarrow' });
+});
+
+test('visionCore v2.19.0: detectRitualSlotsFromRgba handles touching same-tint slots (lum=36 border), dense icon-filled slots, hovered blue/crimson slots & unified multi-tint sizing', () => {
+  const w = 520;
+  const h = 440;
+  const rgba = createCanvasBuffer(w, h, [14, 13, 16, 255]);
+
+  // Helper: paint dense 1x1 slot where art fills 86% of interior (splits tint into thin corner strips!)
+  const paintDenseSlot = (x, y, sw, sh, slotBg, artColor) => {
+    for (let py = y; py < y + sh; py++) {
+      for (let px = x; px < x + sw; px++) {
+        const k = (py * w + px) * 4;
+        rgba[k] = slotBg[0]; rgba[k + 1] = slotBg[1]; rgba[k + 2] = slotBg[2]; rgba[k + 3] = 255;
+      }
+    }
+    for (let py = y + 3; py < y + sh - 3; py++) {
+      for (let px = x + 3; px < x + sw - 3; px++) {
+        // Leave only tiny 7x7 tint corners visible -> previously dropped completely!
+        const inCorner =
+          (px < x + 10 || px >= x + sw - 10) && (py < y + 10 || py >= y + sh - 10);
+        if (inCorner) continue;
+        const k = (py * w + px) * 4;
+        rgba[k] = artColor[0]; rgba[k + 1] = artColor[1]; rgba[k + 2] = artColor[2]; rgba[k + 3] = 255;
+      }
+    }
+  };
+
+  // 1) Two touching same-tint indigo 1x1 slots separated by a 2px dark metallic border (lum=36, previously fused!)
+  paintSlot(rgba, w, h, 30, 40, 48, 48, [16, 20, 56], [220, 188, 102]);
+  for (let py = 40; py < 88; py++) {
+    for (let px = 78; px < 80; px++) {
+      const k = (py * w + px) * 4;
+      rgba[k] = 36; rgba[k + 1] = 36; rgba[k + 2] = 38; rgba[k + 3] = 255;
+    }
+  }
+  paintSlot(rgba, w, h, 80, 40, 48, 48, [16, 20, 56], [140, 215, 240]);
+
+  // 2) Dense icon-filled crimson Omen (86% filled -> only 4 thin corner strips visible)
+  paintDenseSlot(150, 40, 48, 48, [72, 16, 18], [210, 175, 235]);
+
+  // 3) Hovered brighter blue affordable slot (previously missed by strict isPoe2OccupiedSlotBg)
+  paintSlot(rgba, w, h, 220, 40, 48, 48, [54, 62, 128], [230, 200, 120]);
+
+  // 4) Unaffordable crimson 2x1 Belt (no 1x1 crimson other than dense Omen -> tests unified unitSlotPx!)
+  paintSlot(rgba, w, h, 290, 40, 98, 48, [96, 28, 30], [220, 175, 92]);
+
+  // 5) Unaffordable crimson 2x4 Two-Handed Weapon (98x194)
+  paintSlot(rgba, w, h, 398, 40, 98, 194, [70, 16, 18], [205, 168, 118]);
+
+  const det = visionCore.detectRitualSlotsFromRgba(rgba, w, h);
+  assert.equal(det.slots.length, 6, `Expected all 6 Ritual slots (2 split touching + 1 dense + 1 hovered + 2x1 + 2x4), got ${det.slots.length}`);
+  assert.ok(det.slots.some((s) => s.shape === 'wide' && s.slotTint === 'crimson'), '2x1 crimson Belt must remain intact');
+  assert.ok(det.slots.some((s) => s.shape === 'tall2x4' && s.slotTint === 'crimson'), '2x4 crimson 2H Weapon must remain intact');
+  assert.equal(det.slots.filter((s) => s.shape === 'square' && !s.isLarge2x2).length, 4, 'All 4 1x1 slots (2 touching + dense + hovered) must be detected individually');
+
+  // Warm bronze PoE2 stone must NOT trigger isRitualCrimsonSlotBg
+  assert.equal(visionCore.isRitualCrimsonSlotBg(36, 22, 14), false);
+  assert.equal(visionCore.isRitualCrimsonSlotBg(118, 88, 56), false);
+  assert.equal(visionCore.isRitualCrimsonSlotBg(96, 28, 30), true);
+  assert.equal(visionCore.isRitualAffordableSlotBg(54, 62, 128), true);
+});
+
+test('visionCore v2.19.0: crimson red-wash blue icon hue-flip bypass & 1x1 Ritual matching work without loosening Stash guards', () => {
+  // Blue Omen / Ring washed red by PoE2 unaffordable crimson tint -> structurally verified match passes in Ritual
+  const mkSig = (r, g, b) => {
+    const buf = new Uint8ClampedArray(16 * 4);
+    const offs = [];
+    for (let i = 0; i < 16; i++) {
+      const k = i * 4;
+      buf[k] = r; buf[k + 1] = g; buf[k + 2] = b; buf[k + 3] = 255;
+      offs.push(k);
+    }
+    return visionCore.computeForegroundColorSignature(buf, offs, 0);
+  };
+
+  const redWashedBlue = mkSig(128, 72, 78);
+  const cleanBlueIcon = mkSig(72, 118, 165);
+  const ritualColor = visionCore.evaluateColorCompatibility(redWashedBlue, cleanBlueIcon, {
+    mode: 'ritual',
+    slotTint: 'crimson',
+    rawScore: 0.56,
+    gradScore: 0.34,
+  });
+  assert.equal(ritualColor.compatible, true, 'Structurally verified red-washed blue icon must pass in Ritual crimson slot');
+
+  // Exact same mismatch in Stash mode MUST still be strictly rejected!
+  const stashColor = visionCore.evaluateColorCompatibility(redWashedBlue, cleanBlueIcon, {
+    mode: 'stash',
+    rawScore: 0.56,
+    gradScore: 0.34,
+    matchesConsensusTab: false,
+  });
+  assert.equal(stashColor.compatible, false, 'Stash mode must keep strict color rejection');
+
+  // General 1x1 Ritual item (Unique Ring / Currency / Fragment) with solid score passes Ritual gate
+  const ritualRing = visionCore.evaluateTemplateMatchConfidence({
+    mode: 'ritual',
+    slotTint: 'indigo',
+    fgScore: 0.50,
+    fullScore: 0.52,
+    gradScore: 0.32,
+    rawScore: 0.57,
+    rawMargin: 0.06,
+    chromaDist: 0.14,
+    colorCompatible: true,
+  });
+  assert.equal(ritualRing.accepted, true);
+
+  // Wiring check in poe2Vision.js and overlay.html
+  const fs = require('fs');
+  const path = require('path');
+  const visionJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'poe2Vision.js'), 'utf8');
+  const overlayHtml = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay.html'), 'utf8');
+  assert.equal(/deTintCrimsonSlotStrongRgba/.test(visionJs) && /dualRitualMasks/.test(visionJs), true);
+  assert.equal(/special\?\.kind === 'expensive-omen'/.test(overlayHtml), true);
+  assert.equal(/const ritualItems = resolveRitualItems\(currentState\);/.test(overlayHtml), true);
+});
+
+
 
 
 

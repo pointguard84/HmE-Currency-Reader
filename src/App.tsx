@@ -287,7 +287,7 @@ export default function App() {
   };
 
   const tabs = status?.tabs && status.tabs.length > 0 ? status.tabs : FALLBACK_TABS;
-  const appVersion = status?.appVersion || '2.18.0';
+  const appVersion = status?.appVersion || '2.19.0';
   const league = status?.league || (loading ? 'Lade Liga…' : 'Standard');
   const totalItems = status?.totalItems ?? 0;
   const exeReady = Boolean(status?.portableExeReady);
@@ -527,8 +527,8 @@ export default function App() {
             <GitBranch className="h-5 w-5 text-[#E8C67D]" />
             <h3 className="mt-3 text-sm font-semibold text-[#F2DFB4]">Startup Auto-Updater</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-[#9DA4B4]">
-              Prüft beim Start auf neue Releases oder Git-Pushes (wartet still bei privaten Repos
-              und aktiviert sich automatisch bei Public).
+              Prüft beim App-Start und im Hintergrund automatisch auf neue Versionen und installiert
+              Updates selbstständig.
             </p>
           </div>
         </section>
@@ -623,28 +623,24 @@ export default function App() {
               </h3>
             </div>
             <p className="mt-3 text-xs leading-relaxed text-[#B2B8C7]">
-              Das Repository{' '}
-              <code className="font-mono text-[#E8C67D]">pointguard84/HmE-Currency-Reader</code> ist
-              bereits fest voreingetragen. ExileLens prüft bei jedem App-Start automatisch auf neue
-              Versionen (wartet still, solange das Repo privat ist) und installiert sie selbstständig:
+              ExileLens prüft bei jedem App-Start automatisch auf neue Versionen und installiert
+              verfügbare Aktualisierungen lautlos im Hintergrund:
             </p>
             <ul className="mt-4 space-y-2 text-xs text-[#9DA4B4]">
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#5EC28E]" />
                 <span>
-                  <strong className="text-[#EAE4D8]">Portable .exe (Direkt-Sync):</strong> zieht
-                  neue Commits direkt vom <code className="font-mono text-[#CFD5E2]">main</code>-Branch
-                  (oder neue Release-<code className="font-mono text-[#CFD5E2]">.exe</code>-Assets),
-                  aktualisiert sich lokal in 2 Sekunden und startet automatisch neu.
+                  <strong className="text-[#EAE4D8]">Portable .exe (Direkt-Sync):</strong> lädt
+                  neue Updates automatisch herunter, aktualisiert sich lokal in wenigen Sekunden
+                  und startet direkt neu.
                 </span>
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#5EC28E]" />
                 <span>
-                  <strong className="text-[#EAE4D8]">Git &amp; ZIP-Installationen:</strong> prüft
-                  sofort beim Start neue Commits und aktualisiert per{' '}
-                  <code className="font-mono text-[#CFD5E2]">git pull --ff-only</code> oder
-                  signiertem GitHub-HTTPS-Archiv.
+                  <strong className="text-[#EAE4D8]">Jederzeit steuerbar:</strong> automatische
+                  Updates lassen sich in der Desktop-App mit einem Klick aktivieren, pausieren oder
+                  manuell anstoßen.
                 </span>
               </li>
               <li className="flex items-start gap-2">

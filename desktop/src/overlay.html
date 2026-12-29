@@ -171,7 +171,7 @@
     <script src="./visionCore.cjs"></script>
     <script>
       /**
-       * 100% pure lightweight click-through dual-zone overlay renderer (v2.18.0).
+       * 100% pure lightweight click-through dual-zone overlay renderer (v2.19.0).
        * Renders Stash (#slots) and optional 2nd Ritual ROI (#ritual-slots) independently
        * with unmistakable mythic callouts for Headhunter, Mageblood & expensive Omens (>= 1d),
        * zero screen capture, zero canvas work, zero mouse events, and zero ROI border frame.
@@ -256,9 +256,9 @@
         if (threshold <= 0) return items;
         const minChaos = threshold * Math.max(1, divineRate) - 1e-6;
         return items.filter((item) => {
-          // Never hide Headhunter, Mageblood, or expensive Omens even if filter is high
+          // Never hide Headhunter, Mageblood, or expensive Omens (>= 1d) even if filter is high
           const special = classifySpecial(item, divineRate);
-          if (special?.kind === 'chase-belt') return true;
+          if (special?.kind === 'chase-belt' || special?.kind === 'expensive-omen') return true;
           return (Number(item?.totalChaosValue) || 0) >= minChaos;
         });
       }
@@ -418,17 +418,14 @@
           Boolean(currentState.config?.ritualRoi) &&
           currentState.ritualOpen === true &&
           currentState.ritualCaptureMuted !== true;
-        const ritualItems = filterItemsByMinDivine(
-          resolveRitualItems(currentState),
-          divineRate,
-          minDisplayDivine
-        );
+        // Always show all recognized Ritual offerings so Stash minDisplayDivine never hides Ritual prices
+        const ritualItems = resolveRitualItems(currentState);
         const ritualKey = buildZoneRenderKey(
           ritualVisible,
           currentState.config?.ritualRoi,
           ritualItems,
           divineRate,
-          minDisplayDivine
+          0
         );
         if (ritualKey !== lastRitualRenderKey) {
           lastRitualRenderKey = ritualKey;

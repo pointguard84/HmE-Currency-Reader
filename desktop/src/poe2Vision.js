@@ -189,6 +189,66 @@ window.ExileLensVision = (() => {
     return out;
   }
 
+  /**
+   * Stronger multiplicative inverse of PoE2's red unaffordable Ritual tint so blue/cyan/silver
+   * Omens, Rings, Currencies, and Uniques recover their true RGB balance.
+   */
+  function deTintCrimsonSlotStrongRgba(rgba) {
+    const out = new Uint8ClampedArray(rgba.length);
+    for (let i = 0; i < rgba.length; i += 4) {
+      const r = rgba[i];
+      const g = rgba[i + 1];
+      const b = rgba[i + 2];
+      const isCrimsonBg = r >= g + 9 && r >= b + 9 && r >= g * 1.35 && r >= b * 1.35 && r <= 172 && g <= 74 && b <= 74;
+      if (isCrimsonBg) {
+        out[i] = 11;
+        out[i + 1] = 15;
+        out[i + 2] = 32;
+      } else {
+        out[i] = Math.max(0, Math.min(255, Math.round(r * 0.85)));
+        out[i + 1] = Math.max(0, Math.min(255, Math.round(g * 1.52)));
+        out[i + 2] = Math.max(0, Math.min(255, Math.round(b * 1.62)));
+      }
+      out[i + 3] = 255;
+    }
+    return out;
+  }
+
+  /**
+   * Neutralizes PoE2's deferred amber/gold Ritual slot background to dark navy.
+   */
+  function deTintAmberSlotRgba(rgba) {
+    const out = new Uint8ClampedArray(rgba.length);
+    for (let i = 0; i < rgba.length; i += 4) {
+      const r = rgba[i];
+      const g = rgba[i + 1];
+      const b = rgba[i + 2];
+      const isAmberBg = r >= 24 && r <= 148 && g >= 16 && g <= 112 && b <= 46 && r >= b + 14 && g >= b + 8;
+      if (isAmberBg) {
+        out[i] = 11;
+        out[i + 1] = 15;
+        out[i + 2] = 32;
+      } else {
+        out[i] = Math.max(0, Math.min(255, Math.round(r * 0.94)));
+        out[i + 1] = Math.max(0, Math.min(255, Math.round(g * 0.98)));
+        out[i + 2] = Math.max(0, Math.min(255, Math.round(b * 1.24)));
+      }
+      out[i + 3] = 255;
+    }
+    return out;
+  }
+
+  function buildRitualTintVariants(rawSd, slotTint, mode) {
+    if (mode !== 'ritual') return [rawSd];
+    if (slotTint === 'crimson') {
+      return [rawSd, deTintCrimsonSlotRgba(rawSd), deTintCrimsonSlotStrongRgba(rawSd)];
+    }
+    if (slotTint === 'amber') {
+      return [rawSd, deTintAmberSlotRgba(rawSd)];
+    }
+    return [rawSd];
+  }
+
   let sharedOcrCanvas = null;
   let sharedOcrCtx = null;
 
@@ -271,7 +331,7 @@ window.ExileLensVision = (() => {
       byUrl.get(entry.iconUrl).push(entry);
     }
 
-    const key = `${priceCache?.league || ''}:${byUrl.size}:v218`;
+    const key = `${priceCache?.league || ''}:${byUrl.size}:v219`;
     if (cachedKey === key && cachedBuckets && cachedBuckets.totalCount > 0) {
       return cachedBuckets;
     }
@@ -455,16 +515,16 @@ window.ExileLensVision = (() => {
    * against its exact aspect-matched template bucket, including optional crimson de-tint pass
    * and +/-1px translational fine alignment.
    */
-  function matchRectSlot(canvas, box, shapeKey, bucket, isStackedSlot, vc) {
+  function matchRectSlot(canvas, box, shapeKey, bucket, isStackedSlot, vc, mode = 'stash') {
     if (!bucket || bucket.length === 0) return [];
     const spec = RECT_SPECS[shapeKey];
     const rCtx = getSharedRectCtx(shapeKey);
-    const pads = [0.02, 0.06];
+    const pads = mode === 'ritual' ? [0, 0.04] : [0.02, 0.06];
     const samples = [];
 
     for (const pFrac of pads) {
-      const padX = Math.max(1, Math.round(box.w * pFrac));
-      const padY = Math.max(1, Math.round(box.h * pFrac));
+      const padX = pFrac === 0 ? 0 : Math.max(1, Math.round(box.w * pFrac));
+      const padY = pFrac === 0 ? 0 : Math.max(1, Math.round(box.h * pFrac));
       rCtx.clearRect(0, 0, spec.w, spec.h);
       rCtx.drawImage(
         canvas,
@@ -478,7 +538,7 @@ window.ExileLensVision = (() => {
         spec.h
       );
       const rawSd = rCtx.getImageData(0, 0, spec.w, spec.h).data;
-      const variants = box.slotTint === 'crimson' ? [rawSd, deTintCrimsonSlotRgba(rawSd)] : [rawSd];
+      const variants = buildRitualTintVariants(rawSd, box.slotTint, mode);
       for (const sd of variants) {
         samples.push({
           sd,
@@ -697,18 +757,38 @@ window.ExileLensVision = (() => {
 
       if (isRectShape) {
         const bucket = templates[box.shape] || [];
-        const top = matchRectSlot(canvas, box, box.shape, bucket, isStackedSlot, vc);
+        let top = matchRectSlot(canvas, box, box.shape, bucket, isStackedSlot, vc, mode);
+        // In Ritual, slight unitPx variance can land a 2x4 Weapon in tall2x3 or a 1x3 Wand in tall;
+        // check the single adjacent shape bucket whenever the primary score is weak.
+        if (mode === 'ritual' && (!top[0] || top[0].score < 0.56)) {
+          const adjMap = {
+            tall2x3: 'tall2x4',
+            tall2x4: 'tall2x3',
+            tall: 'tallNarrow',
+            tallNarrow: 'tall',
+          };
+          const adjShape = adjMap[box.shape];
+          if (adjShape && templates[adjShape]?.length) {
+            const adjTop = matchRectSlot(canvas, box, adjShape, templates[adjShape], isStackedSlot, vc, mode);
+            if (adjTop[0] && (!top[0] || adjTop[0].score > top[0].score + 0.03)) {
+              top = adjTop;
+            }
+          }
+        }
         slotCandidates.push({ box, recognized, quantity, top });
       } else {
         const useQuadMask = Boolean(box.isSmallQuad);
-        // In Ritual, unstacked 1x1 Omens / Rings / Amulets & 2x2 Helmets/Gloves/Boots use the FULL
-        // unmasked icon canvas (recovers ~40% of icon detail previously hidden by stack-digit masks!)
+        // In Ritual, score BOTH Full (clean unstacked icons) AND Std (protects against corner badges/stacks)
+        // on 1x1 slots so neither clean Omens/Uniques nor badged/stacked items ever lose score!
+        const dualRitualMasks = !useQuadMask && mode === 'ritual' && !box.isLarge2x2;
         const useFullMask = !useQuadMask && mode === 'ritual' && (!isStackedSlot || box.isLarge2x2);
         const mask = useQuadMask ? SQ_MASK_QUAD : useFullMask ? SQ_MASK_FULL : SQ_MASK_STD;
         const coords = useQuadMask ? SQ_COORDS_QUAD : useFullMask ? SQ_COORDS_FULL : SQ_COORDS_STD;
         const pads = box.isSmallQuad
           ? [Math.round(box.w * 0.02)]
-          : [Math.round(box.w * 0.02), Math.round(box.w * 0.07)];
+          : mode === 'ritual'
+            ? [0, Math.round(box.w * 0.04)]
+            : [Math.round(box.w * 0.02), Math.round(box.w * 0.07)];
 
         const samples = [];
         for (const pad of pads) {
@@ -725,20 +805,26 @@ window.ExileLensVision = (() => {
             SQ_SIZE
           );
           const rawSd = sqCtx.getImageData(0, 0, SQ_SIZE, SQ_SIZE).data;
-          const variants =
-            mode === 'ritual' && box.slotTint === 'crimson'
-              ? [rawSd, deTintCrimsonSlotRgba(rawSd)]
-              : [rawSd];
+          const variants = buildRitualTintVariants(rawSd, box.slotTint, mode);
           for (const sd of variants) {
             const gradVecs = [vc.buildNormalizedGradientVector(sd, SQ_SIZE, SQ_SIZE, coords, 0, 0)];
-            samples.push({ sd, fullVec: vc.buildNormalizedRgbVector(sd, mask), gradVecs, coords });
+            const sampleObj = { sd, fullVec: vc.buildNormalizedRgbVector(sd, mask), gradVecs, coords };
+            if (dualRitualMasks) {
+              sampleObj.fullVecAlt = vc.buildNormalizedRgbVector(sd, useFullMask ? SQ_MASK_STD : SQ_MASK_FULL);
+              sampleObj.coordsAlt = useFullMask ? SQ_COORDS_STD : SQ_COORDS_FULL;
+              sampleObj.gradVecsAlt = [
+                vc.buildNormalizedGradientVector(sd, SQ_SIZE, SQ_SIZE, sampleObj.coordsAlt, 0, 0),
+              ];
+            }
+            samples.push(sampleObj);
           }
         }
 
-        // Route 2x2 Ritual slots to the dedicated 2x2 Unique Armour/Shield/Helm bucket first
+        // Route 2x2 Ritual slots to BOTH square2x2 (Unique Helmets/Gloves/Boots/Shields) AND square
+        // (covers 2x2 Fragments/Boss Keys served via assets.poe.ninja without web.poecdn.com dims!)
         const sqTpls =
           mode === 'ritual' && box.isLarge2x2 && templates.square2x2.length > 0
-            ? templates.square2x2
+            ? [...templates.square2x2, ...templates.square]
             : templates.square;
 
         const shortlist = [];
@@ -750,10 +836,15 @@ window.ExileLensVision = (() => {
             : useFullMask
               ? tpl.fullVecFull
               : tpl.fullVecStd;
+          const tplFullAlt = dualRitualMasks ? (useFullMask ? tpl.fullVecStd : tpl.fullVecFull) : null;
           let maxFull = -2;
           for (let sIdx = 0; sIdx < samples.length; sIdx++) {
             const fs = vc.dotProduct(samples[sIdx].fullVec, tplFull);
             if (fs > maxFull) maxFull = fs;
+            if (tplFullAlt && samples[sIdx].fullVecAlt) {
+              const fsAlt = vc.dotProduct(samples[sIdx].fullVecAlt, tplFullAlt);
+              if (fsAlt > maxFull) maxFull = fsAlt;
+            }
           }
           if (maxFull >= 0.13) {
             shortlist.push({ tpl, maxFull });
@@ -761,67 +852,97 @@ window.ExileLensVision = (() => {
         }
 
         shortlist.sort((a, b) => b.maxFull - a.maxFull);
-        const finePool = shortlist.length > 22 ? shortlist.slice(0, 22) : shortlist;
+        const finePool = shortlist.length > 24 ? shortlist.slice(0, 24) : shortlist;
 
         const scored = [];
         for (let f = 0; f < finePool.length; f++) {
           const tpl = finePool[f].tpl;
-          const tplFgOffsets = useQuadMask ? tpl.fgQuad : useFullMask ? tpl.fgFull : tpl.fgStd;
-          const tplFgVec = useQuadMask ? tpl.fgVecQuad : useFullMask ? tpl.fgVecFull : tpl.fgVecStd;
-          const tplFull = useQuadMask ? tpl.fullVecQuad : useFullMask ? tpl.fullVecFull : tpl.fullVecStd;
-          const tplGrad = useQuadMask ? tpl.gradVecQuad : useFullMask ? tpl.gradVecFull : tpl.gradVecStd;
-          const tplColorSig = useQuadMask ? tpl.colorSigQuad : useFullMask ? tpl.colorSigFull : tpl.colorSigStd;
+          const maskModes = dualRitualMasks
+            ? [
+                {
+                  fgOff: useFullMask ? tpl.fgFull : tpl.fgStd,
+                  fgVec: useFullMask ? tpl.fgVecFull : tpl.fgVecStd,
+                  fullVec: useFullMask ? tpl.fullVecFull : tpl.fullVecStd,
+                  gradVec: useFullMask ? tpl.gradVecFull : tpl.gradVecStd,
+                  colorSig: useFullMask ? tpl.colorSigFull : tpl.colorSigStd,
+                  isAlt: false,
+                },
+                {
+                  fgOff: useFullMask ? tpl.fgStd : tpl.fgFull,
+                  fgVec: useFullMask ? tpl.fgVecStd : tpl.fgVecFull,
+                  fullVec: useFullMask ? tpl.fullVecStd : tpl.fullVecFull,
+                  gradVec: useFullMask ? tpl.gradVecStd : tpl.gradVecFull,
+                  colorSig: useFullMask ? tpl.colorSigStd : tpl.colorSigFull,
+                  isAlt: true,
+                },
+              ]
+            : [
+                {
+                  fgOff: useQuadMask ? tpl.fgQuad : useFullMask ? tpl.fgFull : tpl.fgStd,
+                  fgVec: useQuadMask ? tpl.fgVecQuad : useFullMask ? tpl.fgVecFull : tpl.fgVecStd,
+                  fullVec: useQuadMask ? tpl.fullVecQuad : useFullMask ? tpl.fullVecFull : tpl.fullVecStd,
+                  gradVec: useQuadMask ? tpl.gradVecQuad : useFullMask ? tpl.gradVecFull : tpl.gradVecStd,
+                  colorSig: useQuadMask ? tpl.colorSigQuad : useFullMask ? tpl.colorSigFull : tpl.colorSigStd,
+                  isAlt: false,
+                },
+              ];
 
           let bestCand = null;
-          for (let sIdx = 0; sIdx < samples.length; sIdx++) {
-            const sample = samples[sIdx];
-            const fullScore = vc.dotProduct(sample.fullVec, tplFull);
-            if (fullScore < 0.11) continue;
-            let bestFg = fgCosineSim(sample.sd, tplFgOffsets, tplFgVec, 0);
-            let bestShiftBytes = 0;
-            if (bestFg >= 0.22 && !useQuadMask) {
-              for (let sh = 1; sh < FINE_SHIFT_SPECS.length; sh++) {
-                const sb = FINE_SHIFT_SPECS[sh][2];
-                const sfg = fgCosineSim(sample.sd, tplFgOffsets, tplFgVec, sb);
-                if (sfg > bestFg) {
-                  bestFg = sfg;
-                  bestShiftBytes = sb;
+          for (let mIdx = 0; mIdx < maskModes.length; mIdx++) {
+            const mm = maskModes[mIdx];
+            for (let sIdx = 0; sIdx < samples.length; sIdx++) {
+              const sample = samples[sIdx];
+              const sFullVec = mm.isAlt ? sample.fullVecAlt : sample.fullVec;
+              const sGradVecs = mm.isAlt ? sample.gradVecsAlt : sample.gradVecs;
+              const sCoords = mm.isAlt ? sample.coordsAlt : sample.coords;
+              const fullScore = vc.dotProduct(sFullVec, mm.fullVec);
+              if (fullScore < 0.11) continue;
+              let bestFg = fgCosineSim(sample.sd, mm.fgOff, mm.fgVec, 0);
+              let bestShiftBytes = 0;
+              if (bestFg >= 0.22 && !useQuadMask) {
+                for (let sh = 1; sh < FINE_SHIFT_SPECS.length; sh++) {
+                  const sb = FINE_SHIFT_SPECS[sh][2];
+                  const sfg = fgCosineSim(sample.sd, mm.fgOff, mm.fgVec, sb);
+                  if (sfg > bestFg) {
+                    bestFg = sfg;
+                    bestShiftBytes = sb;
+                  }
                 }
               }
-            }
-            let bestGrad = vc.dotProduct(sample.gradVecs[0], tplGrad);
-            if (!useQuadMask && bestFg >= 0.22) {
-              for (let sh = 1; sh < FINE_SHIFT_SPECS.length; sh++) {
-                let gv = sample.gradVecs[sh];
-                if (!gv) {
-                  const spec = FINE_SHIFT_SPECS[sh];
-                  gv = vc.buildNormalizedGradientVector(
-                    sample.sd,
-                    SQ_SIZE,
-                    SQ_SIZE,
-                    sample.coords,
-                    spec[0],
-                    spec[1]
-                  );
-                  sample.gradVecs[sh] = gv;
+              let bestGrad = vc.dotProduct(sGradVecs[0], mm.gradVec);
+              if (!useQuadMask && bestFg >= 0.22) {
+                for (let sh = 1; sh < FINE_SHIFT_SPECS.length; sh++) {
+                  let gv = sGradVecs[sh];
+                  if (!gv) {
+                    const spec = FINE_SHIFT_SPECS[sh];
+                    gv = vc.buildNormalizedGradientVector(
+                      sample.sd,
+                      SQ_SIZE,
+                      SQ_SIZE,
+                      sCoords,
+                      spec[0],
+                      spec[1]
+                    );
+                    sGradVecs[sh] = gv;
+                  }
+                  const gs = vc.dotProduct(gv, mm.gradVec);
+                  if (gs > bestGrad) bestGrad = gs;
                 }
-                const gs = vc.dotProduct(gv, tplGrad);
-                if (gs > bestGrad) bestGrad = gs;
               }
-            }
-            const score = 0.42 * bestFg + 0.38 * fullScore + 0.20 * bestGrad;
-            if (!bestCand || score > bestCand.score) {
-              bestCand = {
-                tpl,
-                score,
-                fgScore: bestFg,
-                fullScore,
-                gradScore: bestGrad,
-                sampleSd: sample.sd,
-                tplFgOffsets,
-                bestShiftBytes,
-                tplColorSig,
-              };
+              const score = 0.42 * bestFg + 0.38 * fullScore + 0.20 * bestGrad;
+              if (!bestCand || score > bestCand.score) {
+                bestCand = {
+                  tpl,
+                  score,
+                  fgScore: bestFg,
+                  fullScore,
+                  gradScore: bestGrad,
+                  sampleSd: sample.sd,
+                  tplFgOffsets: mm.fgOff,
+                  bestShiftBytes,
+                  tplColorSig: mm.colorSig,
+                };
+              }
             }
           }
           if (bestCand && bestCand.score > 0.20) {
