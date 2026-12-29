@@ -48,7 +48,7 @@
       let isScanning = false;
       let isTickRunning = false;
 
-      // ROI change, instant-hide, epoch & SAME-PIPELINE watcher baselines
+      // ROI change, instant-hide, epoch & SAME-PIPELINE watcher baselines (Primary Stash ROI)
       let watcherEpoch = 0;
       let lastWatchPreScanSig = null;   // Same-pipeline sig captured right before scan
       let lastPostOverlaySig = null;    // Same-pipeline sig captured ~200 ms AFTER overlay painted
@@ -66,6 +66,27 @@
       let closedMissCount = 0;
       let reportedStashOpen = false;
       let hasVisibleOverlayTags = false;
+      let isOverlayTemporarilyHidden = false;
+
+      // Secondary 2nd ROI Watcher State (PoE2 Ritual Altar Tribute/Favour Window)
+      let ritualWatcherEpoch = 0;
+      let ritualWatchPreScanSig = null;
+      let ritualPostOverlaySig = null;
+      let ritualPostOverlayBuf = null;
+      let ritualPostOverlayW = 0;
+      let ritualPostOverlayH = 0;
+      let ritualPostOverlayFormat = 'rgba';
+      let ritualCommittedItems = [];
+      let ritualRejectedOpenSig = null;
+      let ritualPendingOpenSig = null;
+      let ritualOpenConfirmTicks = 0;
+      let ritualPendingChangeSig = null;
+      let ritualStableChangeTicks = 0;
+      let ritualPostPaintDelayTicks = 0;
+      let ritualClosedMissCount = 0;
+      let reportedRitualOpen = false;
+      let hasVisibleRitualTags = false;
+      let ritualTemporarilyHidden = false;
 
       // Tiny 64x64 fast watcher canvas (4,096 px -> < 0.06 ms CPU per frame!)
       const fastCanvas = document.createElement('canvas');
@@ -81,9 +102,8 @@
       const rawStageCanvas = document.createElement('canvas');
       const rawStageCtx = rawStageCanvas.getContext('2d', { willReadFrequently: true });
 
-      function getNormalizedRoi(state) {
-        const roi = state?.config?.roi;
-        if (!roi) return { nx: 0.02, ny: 0.12, nw: 0.34, nh: 0.68 };
+      function normalizeRoiObject(roi, state) {
+        if (!roi) return null;
         if (
           Number.isFinite(roi.nx) &&
           Number.isFinite(roi.ny) &&
@@ -104,9 +124,18 @@
         return {
           nx: Math.max(0, Math.min(0.98, (roi.x || 0) / dw)),
           ny: Math.max(0, Math.min(0.98, (roi.y || 0) / dh)),
-          nw: Math.max(0.02, Math.min(1, (roi.width || 600) / dw)),
-          nh: Math.max(0.02, Math.min(1, (roi.height || 600) / dh)),
+          nw: Math.max(0.02, Math.min(1, (roi.width || 400) / dw)),
+          nh: Math.max(0.02, Math.min(1, (roi.height || 400) / dh)),
         };
+      }
+
+      function getNormalizedRoi(state) {
+        return normalizeRoiObject(state?.config?.roi, state) || { nx: 0.02, ny: 0.12, nw: 0.34, nh: 0.68 };
+      }
+
+      function getNormalizedRitualRoi(state) {
+        if (!state?.config?.ritualRoi || state?.config?.ritualEnabled === false) return null;
+        return normalizeRoiObject(state.config.ritualRoi, state);
       }
 
       function computeSignatureRgb(buf, w, h, format = 'rgba') {
@@ -188,19 +217,40 @@
           lastWatchPreScanSig = null;
           lastPostOverlaySig = null;
           lastPostOverlayBuf = null;
+          ritualWatchPreScanSig = null;
+          ritualPostOverlaySig = null;
+          ritualPostOverlayBuf = null;
           console.info('[ExileLens] Watcher fallback -> adaptive native thumbnail:', reason);
         }
       }
 
-      function triggerInstantHide(forceEvenIfHidden = false) {
+      function triggerInstantHide(forceEvenIfHidden = false, zone = 'stash') {
+        if (zone === 'ritual') {
+          ritualWatcherEpoch++;
+          const hadTags = hasVisibleRitualTags;
+          hasVisibleRitualTags = false;
+          if (reportedRitualOpen && (hadTags || ritualCommittedItems.length > 0)) {
+            ritualTemporarilyHidden = true;
+          }
+          if (!hadTags && !forceEvenIfHidden) return;
+          if (typeof api.instantHideOverlay === 'function') {
+            api.instantHideOverlay('ritual');
+          } else {
+            api.setOverlayCaptureMute(true, 'ritual').catch(() => {});
+          }
+          return;
+        }
         watcherEpoch++;
         const hadTags = hasVisibleOverlayTags;
         hasVisibleOverlayTags = false;
+        if (reportedStashOpen && (hadTags || lastCommittedOverlayItems.length > 0)) {
+          isOverlayTemporarilyHidden = true;
+        }
         if (!hadTags && !forceEvenIfHidden) return;
         if (typeof api.instantHideOverlay === 'function') {
-          api.instantHideOverlay();
+          api.instantHideOverlay('stash');
         } else {
-          api.setOverlayCaptureMute(true).catch(() => {});
+          api.setOverlayCaptureMute(true, 'stash').catch(() => {});
         }
       }
 
@@ -291,8 +341,15 @@
         if (watchMode === 'track-processor') {
           const ok = await ensureTrackProcessorStream();
           if (ok && latestVideoFrame) {
-            // Skip redundant pixel work if DWM has not produced a new frame yet
-            if (frameSeq === lastProcessedSeq && !pendingChangeSig && postPaintDelayTicks === 0) {
+            // Skip redundant pixel work if DWM has not produced a new frame yet AND nothing is pending
+            const anyPending =
+              Boolean(pendingChangeSig) ||
+              postPaintDelayTicks > 0 ||
+              isOverlayTemporarilyHidden ||
+              Boolean(ritualPendingChangeSig) ||
+              ritualPostPaintDelayTicks > 0 ||
+              ritualTemporarilyHidden;
+            if (frameSeq === lastProcessedSeq && !anyPending) {
               return { unchangedFrame: true };
             }
             lastProcessedSeq = frameSeq;
@@ -331,6 +388,28 @@
         // Adaptive native thumbnail fallback (guaranteed non-black RGB pixels on Windows!)
         const dispId = currentState?.config?.roi?.displayId ?? currentState?.displayBounds?.id ?? null;
         const thumb = await api.captureWatchThumb(norm, dispId);
+        if (!thumb || !thumb.ok || !thumb.bitmapBase64 || thumb.width < 4 || thumb.height < 4) {
+          return null;
+        }
+        return {
+          buf: base64ToUint8(thumb.bitmapBase64),
+          w: thumb.width,
+          h: thumb.height,
+          format: thumb.format || 'bgra',
+        };
+      }
+
+      async function sampleRitualWatchRoi(ritualNorm) {
+        if (!ritualNorm) return null;
+        if (watchMode === 'track-processor' && latestVideoFrame) {
+          return sampleLatestVideoFrameNow(ritualNorm);
+        }
+        const dispId =
+          currentState?.config?.ritualRoi?.displayId ??
+          currentState?.config?.roi?.displayId ??
+          currentState?.displayBounds?.id ??
+          null;
+        const thumb = await api.captureWatchThumb(ritualNorm, dispId);
         if (!thumb || !thumb.ok || !thumb.bitmapBase64 || thumb.width < 4 || thumb.height < 4) {
           return null;
         }
@@ -577,19 +656,27 @@
             inspected = await decodeCaptureObject(cap);
           }
 
-          // On automatic tab-switch scans, verify the new frame is STILL a real PoE2 Stash panel!
-          // If the user closed the stash onto a dark map/hideout, immediately close & clear (zero ghost numbers!).
-          if (verifyOpenBeforeCommit && !forceShowOverlay && !inspected.verification?.isRealStash) {
-            triggerInstantHide(true);
-            reportedStashOpen = false;
-            lastRejectedOpenSig = preScanWatchSig || null;
-            lastCommittedOverlayItems = [];
-            lastPostOverlaySig = null;
-            lastPostOverlayBuf = null;
-            pendingChangeSig = null;
-            stableChangeTicks = 0;
-            await api.reportStashVisibility(false);
-            return;
+          // On automatic tab-switch scans, verify the new frame is STILL a real PoE2 Stash panel
+          // (allowing hover-tooltip brightness tolerance so a large item tooltip never locks out the overlay!).
+          if (verifyOpenBeforeCommit && !forceShowOverlay) {
+            const tooltipAwareCheck =
+              inspected.rgba && inspected.width > 0 && inspected.height > 0
+                ? vc.verifyStashPanelFromRgba(inspected.rgba, inspected.width, inspected.height, {
+                    allowTooltipTolerance: true,
+                  })
+                : inspected.verification;
+            if (!tooltipAwareCheck?.isRealStash) {
+              triggerInstantHide(true, 'stash');
+              reportedStashOpen = false;
+              isOverlayTemporarilyHidden = false;
+              // CRITICAL: Do NOT poison lastRejectedOpenSig or nuke lastPostOverlaySig/lastCommittedOverlayItems
+              // when dropping from an already-open stash — if a giant hover tooltip caused this rejection,
+              // moving the mouse off the item will immediately match and restore the overlay!
+              pendingChangeSig = null;
+              stableChangeTicks = 0;
+              await api.reportStashVisibility(false);
+              return;
+            }
           }
 
           const result = await vision.scanRoiImageLocally(
@@ -605,7 +692,9 @@
             const epochChanged = myWatcherEpoch !== watcherEpoch;
             const liveStillValid = isLiveFrameStillMatching(norm, preScanWatchSig, preScanWatchBuf, result.items);
             if (epochChanged || !reportedStashOpen || !liveStillValid) {
-              triggerInstantHide(true);
+              triggerInstantHide(true, 'stash');
+              pendingChangeSig = null;
+              stableChangeTicks = 0;
               if (!liveStillValid) {
                 const liveNow = sampleLatestVideoFrameNow(norm);
                 if (liveNow) {
@@ -618,8 +707,12 @@
                   );
                   if (!openNow.isStillOpen) {
                     reportedStashOpen = false;
-                    lastCommittedOverlayItems = [];
+                    isOverlayTemporarilyHidden = false;
                     await api.reportStashVisibility(false);
+                  } else {
+                    // Stash is STILL open (e.g. hover tooltip vanished mid-scan!): keep
+                    // isOverlayTemporarilyHidden = true so the very next 50 ms tick restores or rescans!
+                    isOverlayTemporarilyHidden = true;
                   }
                 }
               }
@@ -646,15 +739,17 @@
             lastPostOverlayBuf = null;
             lastCommittedOverlayItems = Array.isArray(result.items) ? result.items : [];
             hasVisibleOverlayTags = lastCommittedOverlayItems.length > 0;
+            isOverlayTemporarilyHidden = false;
             pendingChangeSig = null;
             stableChangeTicks = 0;
             postPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
           } else {
             hasVisibleOverlayTags = false;
+            isOverlayTemporarilyHidden = false;
             lastCommittedOverlayItems = [];
           }
         } catch (err) {
-          await api.setOverlayCaptureMute(false);
+          await api.setOverlayCaptureMute(false, 'stash');
           await api.commitLocalScan({
             ok: false,
             watchMode,
@@ -662,6 +757,408 @@
           });
         } finally {
           isScanning = false;
+        }
+      }
+
+      async function runRitualFullResScan({
+        forceShowOverlay = false,
+        clearOverlayFirst = true,
+        hideControlWin = false,
+        verifyOpenBeforeCommit = false,
+        preCaptured = null,
+      } = {}) {
+        const ritualRoi = currentState?.config?.ritualRoi;
+        const ritualNorm = getNormalizedRitualRoi(currentState);
+        if (!currentState || !ritualRoi || !ritualNorm) return;
+        if (isScanning) {
+          const free = await waitForScanSlot(hideControlWin ? 3000 : 0);
+          if (!free) return;
+        }
+        isScanning = true;
+        try {
+          let cap = preCaptured?.cap || null;
+          let inspected = preCaptured?.inspected || null;
+          let preScanWatchSig = preCaptured?.watchSig || null;
+          let preScanWatchBuf = preCaptured?.watchBuf || null;
+
+          if (!cap) {
+            if (clearOverlayFirst && hasVisibleRitualTags) {
+              triggerInstantHide(true, 'ritual');
+              await api.setOverlayCaptureMute(true, 'ritual');
+              await new Promise((r) => setTimeout(r, 45));
+            }
+            const preLive = sampleLatestVideoFrameNow(ritualNorm);
+            if (preLive) {
+              preScanWatchSig = computeSignatureRgb(preLive.buf, preLive.w, preLive.h, preLive.format);
+              preScanWatchBuf = preLive.buf;
+            }
+            const dispId = ritualRoi.displayId ?? currentState?.config?.roi?.displayId ?? currentState?.displayBounds?.id ?? null;
+            cap = await api.captureRoiNative(ritualNorm, dispId, { hideControlWin: Boolean(hideControlWin) });
+          }
+
+          const myRitualEpoch = ritualWatcherEpoch;
+          const hasValidCapture = Boolean(cap && cap.ok && (cap.bgra || cap.dataUrl));
+          if (!hasValidCapture) {
+            await api.setOverlayCaptureMute(false, 'ritual');
+            await api.commitRitualScan({
+              ok: false,
+              watchMode,
+              error: cap?.error || 'Ritual-Bildschirm-Erfassung fehlgeschlagen.',
+            });
+            return;
+          }
+
+          if (!inspected) {
+            inspected = await decodeCaptureObject(cap);
+          }
+
+          if (verifyOpenBeforeCommit && !forceShowOverlay) {
+            const ritualCheck =
+              inspected.rgba && inspected.width > 0 && inspected.height > 0
+                ? vc.verifyRitualPanelFromRgba(inspected.rgba, inspected.width, inspected.height, {
+                    allowTooltipTolerance: true,
+                  })
+                : { isRealRitual: false };
+            if (!ritualCheck?.isRealRitual) {
+              triggerInstantHide(true, 'ritual');
+              reportedRitualOpen = false;
+              ritualTemporarilyHidden = false;
+              ritualPendingChangeSig = null;
+              ritualStableChangeTicks = 0;
+              await api.reportRitualVisibility(false);
+              return;
+            }
+          }
+
+          const result = await vision.scanRoiImageLocally(
+            inspected.imageInput || cap.dataUrl,
+            ritualRoi,
+            currentState.priceCache,
+            'ritual',
+            api
+          );
+
+          if (!forceShowOverlay) {
+            const epochChanged = myRitualEpoch !== ritualWatcherEpoch;
+            const liveStillValid = isLiveFrameStillMatching(
+              ritualNorm,
+              preScanWatchSig,
+              preScanWatchBuf,
+              result.items
+            );
+            if (epochChanged || !reportedRitualOpen || !liveStillValid) {
+              triggerInstantHide(true, 'ritual');
+              ritualPendingChangeSig = null;
+              ritualStableChangeTicks = 0;
+              if (!liveStillValid) {
+                const liveNow = sampleLatestVideoFrameNow(ritualNorm);
+                if (liveNow) {
+                  const openNow = vc.detectStashOpenFromThumbnail(
+                    liveNow.buf,
+                    liveNow.w,
+                    liveNow.h,
+                    { x: 0, y: 0, w: 1, h: 1 },
+                    liveNow.format
+                  );
+                  if (!openNow.isStillOpen) {
+                    reportedRitualOpen = false;
+                    ritualTemporarilyHidden = false;
+                    await api.reportRitualVisibility(false);
+                  } else {
+                    ritualTemporarilyHidden = true;
+                  }
+                }
+              }
+              return;
+            }
+          }
+
+          result.forceShowOverlay = Boolean(forceShowOverlay);
+          result.capturePreviewDataUrl = inspected.previewUrl;
+          result.watchMode = watchMode;
+          if (!forceShowOverlay && Number.isInteger(cap.ritualCaptureEpoch)) {
+            result.ritualScanEpoch = cap.ritualCaptureEpoch;
+          }
+
+          const committed = await api.commitRitualScan(result);
+          if (committed) {
+            if (forceShowOverlay) {
+              reportedRitualOpen = Array.isArray(result.items) && result.items.length > 0;
+            }
+            ritualRejectedOpenSig = null;
+            if (preScanWatchSig) ritualWatchPreScanSig = preScanWatchSig;
+            ritualPostOverlaySig = null;
+            ritualPostOverlayBuf = null;
+            ritualCommittedItems = Array.isArray(result.items) ? result.items : [];
+            hasVisibleRitualTags = ritualCommittedItems.length > 0;
+            ritualTemporarilyHidden = false;
+            ritualPendingChangeSig = null;
+            ritualStableChangeTicks = 0;
+            ritualPostPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
+          } else {
+            hasVisibleRitualTags = false;
+            ritualTemporarilyHidden = false;
+            ritualCommittedItems = [];
+          }
+        } catch (err) {
+          await api.setOverlayCaptureMute(false, 'ritual');
+          await api.commitRitualScan({
+            ok: false,
+            watchMode,
+            error: err?.message || 'Ritual-Scan-Fehler',
+          });
+        } finally {
+          isScanning = false;
+        }
+      }
+
+      async function watchRitualStep() {
+        const ritualNorm = getNormalizedRitualRoi(currentState);
+        if (!ritualNorm) {
+          if (reportedRitualOpen) {
+            triggerInstantHide(true, 'ritual');
+            reportedRitualOpen = false;
+            ritualTemporarilyHidden = false;
+            await api.reportRitualVisibility(false);
+          }
+          return;
+        }
+        if (isScanning) return;
+        if (!currentState.priceCache?.prices || Object.keys(currentState.priceCache.prices).length === 0) {
+          return;
+        }
+
+        const sample = await sampleRitualWatchRoi(ritualNorm);
+        if (!sample) return;
+
+        const openCheck = vc.detectStashOpenFromThumbnail(
+          sample.buf,
+          sample.w,
+          sample.h,
+          { x: 0, y: 0, w: 1, h: 1 },
+          sample.format
+        );
+        const ritualDetected = reportedRitualOpen ? openCheck.isStillOpen : openCheck.isRitualCandidate;
+
+        if (!ritualDetected) {
+          ritualPendingOpenSig = null;
+          ritualOpenConfirmTicks = 0;
+          ritualClosedMissCount++;
+          const isClearlyNotDarkOverlay =
+            openCheck.darkRatio < 0.44 || openCheck.veryBrightRatio > 0.20;
+          const requiredMisses = isClearlyNotDarkOverlay
+            ? 1
+            : watchMode === 'track-processor'
+              ? 3
+              : 2;
+          if (reportedRitualOpen && ritualClosedMissCount >= requiredMisses) {
+            triggerInstantHide(true, 'ritual');
+            reportedRitualOpen = false;
+            ritualTemporarilyHidden = false;
+            ritualPendingChangeSig = null;
+            ritualStableChangeTicks = 0;
+            await api.reportRitualVisibility(false);
+          }
+          return;
+        }
+
+        ritualClosedMissCount = 0;
+        const curSig = computeSignatureRgb(sample.buf, sample.w, sample.h, sample.format);
+
+        if (!reportedRitualOpen) {
+          if (ritualRejectedOpenSig && !compareSigs(curSig, ritualRejectedOpenSig).isChanged) {
+            return;
+          }
+          ritualRejectedOpenSig = null;
+
+          // Static-panel gate (~150 ms pixel-static ROI): active Ritual combat never triggers a scan!
+          const openCmp = ritualPendingOpenSig ? compareSigs(curSig, ritualPendingOpenSig) : null;
+          if (openCmp && openCmp.meanDiff <= 2.2 && openCmp.changedCells <= 3) {
+            ritualOpenConfirmTicks++;
+          } else {
+            ritualPendingOpenSig = curSig;
+            ritualOpenConfirmTicks = 1;
+            return;
+          }
+          const requiredOpenTicks = watchMode === 'track-processor' ? 3 : 2;
+          if (ritualOpenConfirmTicks < requiredOpenTicks) return;
+
+          ritualPendingOpenSig = null;
+          ritualOpenConfirmTicks = 0;
+
+          // Fast-path reopen of the exact same verified Ritual window
+          const slotsStillIntact =
+            !ritualPostOverlayBuf ||
+            ritualCommittedItems.length === 0 ||
+            !vc.haveOverlaidSlotsChanged(
+              sample.buf,
+              sample.w,
+              sample.h,
+              sample.format,
+              ritualPostOverlayBuf,
+              ritualCommittedItems,
+              ritualPostOverlayFormat,
+              ritualPostOverlayW,
+              ritualPostOverlayH
+            ).slotsChanged;
+          const matchesKnownRitual =
+            ritualCommittedItems.length > 0 &&
+            slotsStillIntact &&
+            ((Boolean(ritualWatchPreScanSig) && !compareSigs(curSig, ritualWatchPreScanSig).isChanged) ||
+              (Boolean(ritualPostOverlaySig) && !compareSigs(curSig, ritualPostOverlaySig).isChanged));
+          if (matchesKnownRitual) {
+            reportedRitualOpen = true;
+            hasVisibleRitualTags = true;
+            ritualTemporarilyHidden = false;
+            await api.reportRitualVisibility(true, { restoreCached: true });
+            ritualPostPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
+            return;
+          }
+
+          const openWatchSig = curSig;
+          const openWatchBuf = new Uint8Array(sample.buf);
+          const ritualRoi = currentState.config.ritualRoi;
+          const dispId =
+            ritualRoi.displayId ?? currentState?.config?.roi?.displayId ?? currentState?.displayBounds?.id ?? null;
+          const cap = await api.captureRoiNative(ritualNorm, dispId, { hideControlWin: false });
+          if (!cap || !cap.ok || (!cap.bgra && !cap.dataUrl)) return;
+          const inspected = await decodeCaptureObject(cap);
+          const ritualVer =
+            inspected.rgba && inspected.width > 0 && inspected.height > 0
+              ? vc.verifyRitualPanelFromRgba(inspected.rgba, inspected.width, inspected.height)
+              : { isRealRitual: false };
+          if (!ritualVer.isRealRitual) {
+            ritualRejectedOpenSig = curSig;
+            return;
+          }
+
+          // Combat-safe shield: ALWAYS require >= 1 real matched poe.ninja item BEFORE opening Ritual overlay!
+          isScanning = true;
+          try {
+            const preResult = await vision.scanRoiImageLocally(
+              inspected.imageInput || cap.dataUrl,
+              ritualRoi,
+              currentState.priceCache,
+              'ritual',
+              api
+            );
+            const hasRealMatch = Array.isArray(preResult?.items) && preResult.items.length > 0;
+            if (!hasRealMatch) {
+              ritualRejectedOpenSig = curSig;
+              return;
+            }
+            if (!isLiveFrameStillMatching(ritualNorm, openWatchSig, openWatchBuf, preResult.items)) {
+              return;
+            }
+            ritualWatchPreScanSig = openWatchSig;
+            ritualPostOverlaySig = null;
+            ritualPostOverlayBuf = null;
+            ritualRejectedOpenSig = null;
+            reportedRitualOpen = true;
+            ritualTemporarilyHidden = false;
+            await api.reportRitualVisibility(true, { restoreCached: false });
+            preResult.forceShowOverlay = false;
+            preResult.capturePreviewDataUrl = inspected.previewUrl;
+            preResult.watchMode = watchMode;
+            if (Number.isInteger(cap.ritualCaptureEpoch)) {
+              preResult.ritualScanEpoch = cap.ritualCaptureEpoch;
+            }
+            const committed = await api.commitRitualScan(preResult);
+            if (committed) {
+              ritualCommittedItems = Array.isArray(preResult.items) ? preResult.items : [];
+              hasVisibleRitualTags = ritualCommittedItems.length > 0;
+              ritualPostPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
+            }
+          } finally {
+            isScanning = false;
+          }
+          return;
+        }
+
+        if (ritualPostPaintDelayTicks > 0) {
+          ritualPostPaintDelayTicks--;
+          if (ritualPostPaintDelayTicks === 0) {
+            ritualPostOverlaySig = curSig;
+            ritualPostOverlayBuf = new Uint8Array(sample.buf);
+            ritualPostOverlayW = sample.w;
+            ritualPostOverlayH = sample.h;
+            ritualPostOverlayFormat = sample.format;
+            if (!ritualWatchPreScanSig) ritualWatchPreScanSig = curSig;
+            ritualPendingChangeSig = null;
+            ritualStableChangeTicks = 0;
+          }
+          return;
+        }
+
+        if (!ritualPostOverlaySig) {
+          ritualPostOverlaySig = curSig;
+          ritualPostOverlayBuf = new Uint8Array(sample.buf);
+          ritualPostOverlayW = sample.w;
+          ritualPostOverlayH = sample.h;
+          ritualPostOverlayFormat = sample.format;
+          if (!ritualWatchPreScanSig) ritualWatchPreScanSig = curSig;
+          return;
+        }
+
+        const cmpPost = compareSigs(curSig, ritualPostOverlaySig);
+        const cmpPre = ritualWatchPreScanSig ? compareSigs(curSig, ritualWatchPreScanSig) : cmpPost;
+        const tabChanged = cmpPost.isTabSwitch && cmpPre.isTabSwitch;
+        const slotCheck =
+          hasVisibleRitualTags &&
+          Boolean(ritualPostOverlayBuf) &&
+          ritualCommittedItems.length > 0
+            ? vc.haveOverlaidSlotsChanged(
+                sample.buf,
+                sample.w,
+                sample.h,
+                sample.format,
+                ritualPostOverlayBuf,
+                ritualCommittedItems,
+                ritualPostOverlayFormat,
+                ritualPostOverlayW,
+                ritualPostOverlayH
+              )
+            : { slotsChanged: false };
+        const slotChanged =
+          slotCheck.slotsChanged &&
+          (ritualCommittedItems.length > 2 || cmpPost.changedCells >= 6);
+
+        if (tabChanged || slotChanged) {
+          if (hasVisibleRitualTags) {
+            triggerInstantHide(true, 'ritual');
+          }
+          if (ritualPendingChangeSig && compareSigs(curSig, ritualPendingChangeSig).meanDiff <= 5.5) {
+            ritualStableChangeTicks++;
+            if (ritualStableChangeTicks >= 1) {
+              ritualPendingChangeSig = null;
+              ritualStableChangeTicks = 0;
+              await runRitualFullResScan({
+                forceShowOverlay: false,
+                clearOverlayFirst: false,
+                verifyOpenBeforeCommit: true,
+              });
+            }
+          } else {
+            ritualPendingChangeSig = curSig;
+            ritualStableChangeTicks = 0;
+          }
+        } else {
+          ritualPendingChangeSig = null;
+          ritualStableChangeTicks = 0;
+          const recovery = vc.evaluateOverlayRecoveryState({
+            reportedOpen: reportedRitualOpen,
+            hasVisibleTags: hasVisibleRitualTags,
+            isTemporarilyHidden: ritualTemporarilyHidden,
+            committedItemCount: ritualCommittedItems.length,
+            tabChanged,
+            slotChanged,
+          });
+          if (recovery.shouldRestore) {
+            hasVisibleRitualTags = true;
+            ritualTemporarilyHidden = false;
+            await api.reportRitualVisibility(true, { restoreCached: true });
+            ritualPostPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
+          }
         }
       }
 
@@ -676,9 +1173,12 @@
         const minInterval =
           watchMode === 'track-processor'
             ? 45
-            : hasVisibleOverlayTags || Boolean(pendingOpenSig)
+            : hasVisibleOverlayTags ||
+                hasVisibleRitualTags ||
+                Boolean(pendingOpenSig) ||
+                Boolean(ritualPendingOpenSig)
               ? 180
-              : reportedStashOpen
+              : reportedStashOpen || reportedRitualOpen
                 ? 420
                 : 900;
         if (now - lastWatchTickMs < minInterval) return;
@@ -686,10 +1186,18 @@
 
         if (currentState.overlayVisible === false) {
           if (reportedStashOpen) {
-            triggerInstantHide(true);
+            triggerInstantHide(true, 'stash');
             reportedStashOpen = false;
+            isOverlayTemporarilyHidden = false;
             lastCommittedOverlayItems = [];
             await api.reportStashVisibility(false);
+          }
+          if (reportedRitualOpen) {
+            triggerInstantHide(true, 'ritual');
+            reportedRitualOpen = false;
+            ritualTemporarilyHidden = false;
+            ritualCommittedItems = [];
+            await api.reportRitualVisibility(false);
           }
           return;
         }
@@ -700,6 +1208,7 @@
           const sample = await sampleWatchRoi(norm);
           if (!sample || sample.unchangedFrame) return;
 
+          let stashHandledEarly = false;
           const openCheck = vc.detectStashOpenFromThumbnail(
             sample.buf,
             sample.w,
@@ -717,248 +1226,258 @@
             // Clear gameplay / desktop -> hide IMMEDIATELY on tick 1 (~50 ms!)
             // Dark-dimmed screens (e.g. Windows Snipping Tool) -> brief 3-tick (~150 ms) hysteresis
             const isClearlyNotDarkOverlay =
-              openCheck.darkRatio < 0.48 || openCheck.veryBrightRatio > 0.16;
+              openCheck.darkRatio < 0.44 || openCheck.veryBrightRatio > 0.20;
             const requiredMisses = isClearlyNotDarkOverlay
               ? 1
               : watchMode === 'track-processor'
                 ? 3
                 : 2;
             if (reportedStashOpen && closedMissCount >= requiredMisses) {
-              triggerInstantHide(true);
+              triggerInstantHide(true, 'stash');
               reportedStashOpen = false;
+              isOverlayTemporarilyHidden = false;
               pendingChangeSig = null;
               stableChangeTicks = 0;
               await api.reportStashVisibility(false);
             }
-            return;
+            stashHandledEarly = true;
           }
 
-          closedMissCount = 0;
-          const curSig = computeSignatureRgb(sample.buf, sample.w, sample.h, sample.format);
+          if (!stashHandledEarly) {
+            closedMissCount = 0;
+            const curSig = computeSignatureRgb(sample.buf, sample.w, sample.h, sample.format);
 
-          if (!reportedStashOpen) {
-            // If we already verified this exact dark hideout/map view is NOT a real Stash Tab,
-            // stay completely silent (0 captures, 0% CPU) until the ROI actually changes!
-            if (lastRejectedOpenSig && !compareSigs(curSig, lastRejectedOpenSig).isChanged) {
-              return;
-            }
-            lastRejectedOpenSig = null;
-
-            // Strict static-panel gate (~150 ms of pixel-static ROI at 20 FPS):
-            // Active PoE2 map combat, moving camera, spell particles & hovering over the Stash chest
-            // ALWAYS exceed meanDiff > 2.2 or changedCells > 3 -> 0 captures & 0 false opens!
-            const openCmp = pendingOpenSig ? compareSigs(curSig, pendingOpenSig) : null;
-            if (openCmp && openCmp.meanDiff <= 2.2 && openCmp.changedCells <= 3) {
-              openConfirmTicks++;
-            } else {
-              pendingOpenSig = curSig;
-              openConfirmTicks = 1;
-              return;
-            }
-            const requiredOpenTicks = watchMode === 'track-processor' ? 3 : 2;
-            if (openConfirmTicks < requiredOpenTicks) return;
-
-            pendingOpenSig = null;
-            openConfirmTicks = 0;
-
-            // Fast-path: reopening the EXACT same already-verified Stash Tab (SAME-PIPELINE check!)
-            const slotsStillIntact =
-              !lastPostOverlayBuf ||
-              lastCommittedOverlayItems.length === 0 ||
-              !vc.haveOverlaidSlotsChanged(
-                sample.buf,
-                sample.w,
-                sample.h,
-                sample.format,
-                lastPostOverlayBuf,
-                lastCommittedOverlayItems,
-                lastPostOverlayFormat,
-                lastPostOverlayW,
-                lastPostOverlayH
-              ).slotsChanged;
-            const matchesKnownTab =
-              slotsStillIntact &&
-              ((Boolean(lastWatchPreScanSig) && !compareSigs(curSig, lastWatchPreScanSig).isChanged) ||
-                (Boolean(lastPostOverlaySig) && !compareSigs(curSig, lastPostOverlaySig).isChanged));
-            if (matchesKnownTab) {
-              reportedStashOpen = true;
-              hasVisibleOverlayTags = lastCommittedOverlayItems.length > 0;
-              await api.reportStashVisibility(true, { restoreCachedTab: true });
-              postPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
-              return;
-            }
-
-            // Capture same-pipeline snapshot right before full-res captureRoiNative
-            const openWatchSig = curSig;
-            const openWatchBuf = new Uint8Array(sample.buf);
-
-            // One-time full-res structural check (zero-PNG raw BGRA): ONLY open Overlay if this ROI
-            // truly contains 2D PoE2 Stash UI geometry + real Stash slots (or empty 12x12/24x24 grid
-            // or empty Special Tab). Strictly rejects 2B-bright-fallback combat blobs!
-            const dispId = currentState?.config?.roi?.displayId ?? currentState?.displayBounds?.id ?? null;
-            const cap = await api.captureRoiNative(norm, dispId, { hideControlWin: false });
-            if (!cap || !cap.ok || (!cap.bgra && !cap.dataUrl)) return;
-            const inspected = await decodeCaptureObject(cap);
-            if (!inspected.verification?.isRealStash) {
-              lastRejectedOpenSig = curSig;
-              return;
-            }
-
-            const canAutoScan =
-              Boolean(currentState.config?.autoScanOnChange) &&
-              Boolean(currentState.priceCache?.prices) &&
-              Object.keys(currentState.priceCache.prices).length > 0;
-
-            // Extra combat-safety shield: when only a few indigo patches exist without an empty
-            // Stash grid or Special-Tab slot frames, verify at least 1 real PoE2 item matches
-            // BEFORE opening the Overlay!
-            if (inspected.verification.needsItemMatchConfirm && canAutoScan) {
-              isScanning = true;
-              try {
-                const preResult = await vision.scanRoiImageLocally(
-                  inspected.imageInput || cap.dataUrl,
-                  currentState.config.roi,
-                  currentState.priceCache,
-                  currentState.activeTabId || 'currency',
-                  api
-                );
-                const hasRealMatch =
-                  (Array.isArray(preResult?.items) && preResult.items.length > 0) ||
-                  Boolean(preResult?.emptyGridKind);
-                if (!hasRealMatch) {
-                  lastRejectedOpenSig = curSig;
-                  return;
-                }
-                if (!isLiveFrameStillMatching(norm, openWatchSig, openWatchBuf, preResult.items)) {
-                  return;
-                }
-                lastWatchPreScanSig = openWatchSig;
-                lastPostOverlaySig = null;
-                lastPostOverlayBuf = null;
+            if (!reportedStashOpen) {
+              if (lastRejectedOpenSig && !compareSigs(curSig, lastRejectedOpenSig).isChanged) {
+                stashHandledEarly = true;
+              } else {
                 lastRejectedOpenSig = null;
-                reportedStashOpen = true;
-                await api.reportStashVisibility(true, { restoreCachedTab: false });
-                preResult.forceShowOverlay = false;
-                preResult.capturePreviewDataUrl = inspected.previewUrl;
-                preResult.watchMode = watchMode;
-                if (Number.isInteger(cap.captureEpoch)) {
-                  preResult.scanEpoch = cap.captureEpoch;
+
+                const openCmp = pendingOpenSig ? compareSigs(curSig, pendingOpenSig) : null;
+                if (openCmp && openCmp.meanDiff <= 2.2 && openCmp.changedCells <= 3) {
+                  openConfirmTicks++;
+                } else {
+                  pendingOpenSig = curSig;
+                  openConfirmTicks = 1;
+                  stashHandledEarly = true;
                 }
-                const committed = await api.commitLocalScan(preResult);
-                if (committed) {
-                  lastCommittedOverlayItems = Array.isArray(preResult.items) ? preResult.items : [];
-                  hasVisibleOverlayTags = lastCommittedOverlayItems.length > 0;
-                  postPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
+                const requiredOpenTicks = watchMode === 'track-processor' ? 3 : 2;
+                if (!stashHandledEarly && openConfirmTicks < requiredOpenTicks) {
+                  stashHandledEarly = true;
                 }
-              } finally {
-                isScanning = false;
+
+                if (!stashHandledEarly) {
+                  pendingOpenSig = null;
+                  openConfirmTicks = 0;
+
+                  const slotsStillIntact =
+                    !lastPostOverlayBuf ||
+                    lastCommittedOverlayItems.length === 0 ||
+                    !vc.haveOverlaidSlotsChanged(
+                      sample.buf,
+                      sample.w,
+                      sample.h,
+                      sample.format,
+                      lastPostOverlayBuf,
+                      lastCommittedOverlayItems,
+                      lastPostOverlayFormat,
+                      lastPostOverlayW,
+                      lastPostOverlayH
+                    ).slotsChanged;
+                  const matchesKnownTab =
+                    slotsStillIntact &&
+                    ((Boolean(lastWatchPreScanSig) && !compareSigs(curSig, lastWatchPreScanSig).isChanged) ||
+                      (Boolean(lastPostOverlaySig) && !compareSigs(curSig, lastPostOverlaySig).isChanged));
+                  if (matchesKnownTab) {
+                    reportedStashOpen = true;
+                    hasVisibleOverlayTags = lastCommittedOverlayItems.length > 0;
+                    isOverlayTemporarilyHidden = false;
+                    await api.reportStashVisibility(true, { restoreCachedTab: true });
+                    postPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
+                    stashHandledEarly = true;
+                  } else {
+                    const openWatchSig = curSig;
+                    const openWatchBuf = new Uint8Array(sample.buf);
+
+                    const dispId = currentState?.config?.roi?.displayId ?? currentState?.displayBounds?.id ?? null;
+                    const cap = await api.captureRoiNative(norm, dispId, { hideControlWin: false });
+                    if (!cap || !cap.ok || (!cap.bgra && !cap.dataUrl)) {
+                      stashHandledEarly = true;
+                    } else {
+                      const inspected = await decodeCaptureObject(cap);
+                      if (!inspected.verification?.isRealStash) {
+                        lastRejectedOpenSig = curSig;
+                        stashHandledEarly = true;
+                      } else {
+                        const canAutoScan =
+                          Boolean(currentState.config?.autoScanOnChange) &&
+                          Boolean(currentState.priceCache?.prices) &&
+                          Object.keys(currentState.priceCache.prices).length > 0;
+
+                        if (inspected.verification.needsItemMatchConfirm && canAutoScan) {
+                          isScanning = true;
+                          try {
+                            const preResult = await vision.scanRoiImageLocally(
+                              inspected.imageInput || cap.dataUrl,
+                              currentState.config.roi,
+                              currentState.priceCache,
+                              currentState.activeTabId || 'currency',
+                              api
+                            );
+                            const hasRealMatch =
+                              (Array.isArray(preResult?.items) && preResult.items.length > 0) ||
+                              Boolean(preResult?.emptyGridKind);
+                            if (!hasRealMatch) {
+                              lastRejectedOpenSig = curSig;
+                            } else if (isLiveFrameStillMatching(norm, openWatchSig, openWatchBuf, preResult.items)) {
+                              lastWatchPreScanSig = openWatchSig;
+                              lastPostOverlaySig = null;
+                              lastPostOverlayBuf = null;
+                              lastRejectedOpenSig = null;
+                              reportedStashOpen = true;
+                              isOverlayTemporarilyHidden = false;
+                              await api.reportStashVisibility(true, { restoreCachedTab: false });
+                              preResult.forceShowOverlay = false;
+                              preResult.capturePreviewDataUrl = inspected.previewUrl;
+                              preResult.watchMode = watchMode;
+                              if (Number.isInteger(cap.captureEpoch)) {
+                                preResult.scanEpoch = cap.captureEpoch;
+                              }
+                              const committed = await api.commitLocalScan(preResult);
+                              if (committed) {
+                                lastCommittedOverlayItems = Array.isArray(preResult.items) ? preResult.items : [];
+                                hasVisibleOverlayTags = lastCommittedOverlayItems.length > 0;
+                                postPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
+                              }
+                            }
+                          } finally {
+                            isScanning = false;
+                          }
+                          stashHandledEarly = true;
+                        } else {
+                          reportedStashOpen = true;
+                          hasVisibleOverlayTags = false;
+                          isOverlayTemporarilyHidden = false;
+                          await api.reportStashVisibility(true, { restoreCachedTab: false });
+
+                          if (canAutoScan) {
+                            await runFullResScan({
+                              forceShowOverlay: false,
+                              clearOverlayFirst: false,
+                              preCaptured: {
+                                cap,
+                                inspected,
+                                watchSig: openWatchSig,
+                                watchBuf: openWatchBuf,
+                              },
+                            });
+                          }
+                          stashHandledEarly = true;
+                        }
+                      }
+                    }
+                  }
+                }
               }
-              return;
             }
 
-            // Open stash WITHOUT restoring previous tab's stale items -> zero ghost flash!
-            reportedStashOpen = true;
-            hasVisibleOverlayTags = false;
-            await api.reportStashVisibility(true, { restoreCachedTab: false });
+            if (
+              !stashHandledEarly &&
+              currentState.config?.autoScanOnChange &&
+              currentState.priceCache?.prices &&
+              Object.keys(currentState.priceCache.prices).length > 0
+            ) {
+              if (postPaintDelayTicks > 0) {
+                postPaintDelayTicks--;
+                if (postPaintDelayTicks === 0) {
+                  lastPostOverlaySig = curSig;
+                  lastPostOverlayBuf = new Uint8Array(sample.buf);
+                  lastPostOverlayW = sample.w;
+                  lastPostOverlayH = sample.h;
+                  lastPostOverlayFormat = sample.format;
+                  if (!lastWatchPreScanSig) lastWatchPreScanSig = curSig;
+                  pendingChangeSig = null;
+                  stableChangeTicks = 0;
+                }
+              } else if (!lastPostOverlaySig) {
+                lastPostOverlaySig = curSig;
+                lastPostOverlayBuf = new Uint8Array(sample.buf);
+                lastPostOverlayW = sample.w;
+                lastPostOverlayH = sample.h;
+                lastPostOverlayFormat = sample.format;
+                if (!lastWatchPreScanSig) lastWatchPreScanSig = curSig;
+              } else {
+                const cmpPost = compareSigs(curSig, lastPostOverlaySig);
+                const cmpPre = lastWatchPreScanSig ? compareSigs(curSig, lastWatchPreScanSig) : cmpPost;
+                const tabChanged = cmpPost.isTabSwitch && cmpPre.isTabSwitch;
+                const slotCheck =
+                  hasVisibleOverlayTags &&
+                  Boolean(lastPostOverlayBuf) &&
+                  lastCommittedOverlayItems.length > 0
+                    ? vc.haveOverlaidSlotsChanged(
+                        sample.buf,
+                        sample.w,
+                        sample.h,
+                        sample.format,
+                        lastPostOverlayBuf,
+                        lastCommittedOverlayItems,
+                        lastPostOverlayFormat,
+                        lastPostOverlayW,
+                        lastPostOverlayH
+                      )
+                    : { slotsChanged: false };
+                const slotChanged =
+                  slotCheck.slotsChanged &&
+                  (lastCommittedOverlayItems.length > 2 || cmpPost.changedCells >= 6);
 
-            // Scan immediately using the exact same raw BGRA capture (zero extra screenshot!)
-            if (canAutoScan) {
-              await runFullResScan({
-                forceShowOverlay: false,
-                clearOverlayFirst: false,
-                preCaptured: {
-                  cap,
-                  inspected,
-                  watchSig: openWatchSig,
-                  watchBuf: openWatchBuf,
-                },
-              });
-            }
-            return;
-          }
+                if (tabChanged || slotChanged) {
+                  if (hasVisibleOverlayTags) {
+                    triggerInstantHide(true, 'stash');
+                  }
 
-          if (!currentState.config?.autoScanOnChange) return;
-          if (!currentState.priceCache?.prices || Object.keys(currentState.priceCache.prices).length === 0) {
-            return;
-          }
-
-          if (postPaintDelayTicks > 0) {
-            postPaintDelayTicks--;
-            if (postPaintDelayTicks === 0) {
-              // Capture SAME-PIPELINE signature & buffer right after DWM composited our overlay tags!
-              lastPostOverlaySig = curSig;
-              lastPostOverlayBuf = new Uint8Array(sample.buf);
-              lastPostOverlayW = sample.w;
-              lastPostOverlayH = sample.h;
-              lastPostOverlayFormat = sample.format;
-              if (!lastWatchPreScanSig) lastWatchPreScanSig = curSig;
-              pendingChangeSig = null;
-              stableChangeTicks = 0;
-            }
-            return;
-          }
-
-          // Wait until same-pipeline post-overlay baseline exists before evaluating tab changes
-          if (!lastPostOverlaySig) {
-            lastPostOverlaySig = curSig;
-            lastPostOverlayBuf = new Uint8Array(sample.buf);
-            lastPostOverlayW = sample.w;
-            lastPostOverlayH = sample.h;
-            lastPostOverlayFormat = sample.format;
-            if (!lastWatchPreScanSig) lastWatchPreScanSig = curSig;
-            return;
-          }
-
-          const cmpPost = compareSigs(curSig, lastPostOverlaySig);
-          const cmpPre = lastWatchPreScanSig ? compareSigs(curSig, lastWatchPreScanSig) : cmpPost;
-          // Detect genuine tab switches (full panel, border change, OR overlaid item slots disappearing)
-          // STRICTLY comparing same-pipeline frames -> 0 false hides, 0 hover flicker!
-          const tabChanged = cmpPost.isTabSwitch && cmpPre.isTabSwitch;
-          const slotCheck =
-            hasVisibleOverlayTags &&
-            Boolean(lastPostOverlayBuf) &&
-            lastCommittedOverlayItems.length > 0
-              ? vc.haveOverlaidSlotsChanged(
-                  sample.buf,
-                  sample.w,
-                  sample.h,
-                  sample.format,
-                  lastPostOverlayBuf,
-                  lastCommittedOverlayItems,
-                  lastPostOverlayFormat,
-                  lastPostOverlayW,
-                  lastPostOverlayH
-                )
-              : { slotsChanged: false };
-          const slotChanged =
-            slotCheck.slotsChanged &&
-            (lastCommittedOverlayItems.length > 2 || cmpPost.changedCells >= 6);
-
-          if (tabChanged || slotChanged) {
-            // Native-feel instant hide (~50 ms!) on the very first frame the tab changes or closes!
-            if (hasVisibleOverlayTags) {
-              triggerInstantHide(true);
-            }
-
-            if (pendingChangeSig && compareSigs(curSig, pendingChangeSig).meanDiff <= 5.5) {
-              stableChangeTicks++;
-              const neededStableTicks = 1;
-              if (stableChangeTicks >= neededStableTicks) {
-                pendingChangeSig = null;
-                stableChangeTicks = 0;
-                await runFullResScan({
-                  forceShowOverlay: false,
-                  clearOverlayFirst: false,
-                  verifyOpenBeforeCommit: true,
-                });
+                  if (pendingChangeSig && compareSigs(curSig, pendingChangeSig).meanDiff <= 5.5) {
+                    stableChangeTicks++;
+                    if (stableChangeTicks >= 1) {
+                      pendingChangeSig = null;
+                      stableChangeTicks = 0;
+                      await runFullResScan({
+                        forceShowOverlay: false,
+                        clearOverlayFirst: false,
+                        verifyOpenBeforeCommit: true,
+                      });
+                    }
+                  } else {
+                    pendingChangeSig = curSig;
+                    stableChangeTicks = 0;
+                  }
+                } else {
+                  pendingChangeSig = null;
+                  stableChangeTicks = 0;
+                  // CRITICAL HOVER-HIDE RECOVERY INVARIANT:
+                  // If a transient item-hover tooltip or mid-scan abort hid the overlay while the
+                  // stash stayed open, restore cached price tags IMMEDIATELY once the tooltip closes!
+                  const recovery = vc.evaluateOverlayRecoveryState({
+                    reportedOpen: reportedStashOpen,
+                    hasVisibleTags: hasVisibleOverlayTags,
+                    isTemporarilyHidden: isOverlayTemporarilyHidden,
+                    committedItemCount: lastCommittedOverlayItems.length,
+                    tabChanged,
+                    slotChanged,
+                  });
+                  if (recovery.shouldRestore) {
+                    hasVisibleOverlayTags = true;
+                    isOverlayTemporarilyHidden = false;
+                    await api.reportStashVisibility(true, { restoreCachedTab: true });
+                    postPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
+                  }
+                }
               }
-            } else {
-              pendingChangeSig = curSig;
-              stableChangeTicks = 0;
             }
-          } else {
-            pendingChangeSig = null;
-            stableChangeTicks = 0;
+          }
+
+          // Watch 2nd ROI (PoE2 Ritual Altar window) on the exact same GPU frame (zero extra stream!)
+          if (!isScanning) {
+            await watchRitualStep();
           }
         } catch {
           // Ignore transient capture errors
@@ -967,8 +1486,54 @@
         }
       }
 
+      function resetStashWatcherState() {
+        watcherEpoch++;
+        lastWatchPreScanSig = null;
+        lastPostOverlaySig = null;
+        lastPostOverlayBuf = null;
+        lastPostOverlayW = 0;
+        lastPostOverlayH = 0;
+        lastCommittedOverlayItems = [];
+        lastRejectedOpenSig = null;
+        pendingOpenSig = null;
+        openConfirmTicks = 0;
+        pendingChangeSig = null;
+        stableChangeTicks = 0;
+        postPaintDelayTicks = 0;
+        closedMissCount = 0;
+        hasVisibleOverlayTags = false;
+        isOverlayTemporarilyHidden = false;
+      }
+
+      function resetRitualWatcherState() {
+        ritualWatcherEpoch++;
+        ritualWatchPreScanSig = null;
+        ritualPostOverlaySig = null;
+        ritualPostOverlayBuf = null;
+        ritualPostOverlayW = 0;
+        ritualPostOverlayH = 0;
+        ritualCommittedItems = [];
+        ritualRejectedOpenSig = null;
+        ritualPendingOpenSig = null;
+        ritualOpenConfirmTicks = 0;
+        ritualPendingChangeSig = null;
+        ritualStableChangeTicks = 0;
+        ritualPostPaintDelayTicks = 0;
+        ritualClosedMissCount = 0;
+        hasVisibleRitualTags = false;
+        ritualTemporarilyHidden = false;
+      }
+
       if (api) {
         api.onRunLocalScan(async (payload) => {
+          if (payload?.zone === 'ritual') {
+            await runRitualFullResScan({
+              forceShowOverlay: Boolean(payload.forceShowOverlay),
+              clearOverlayFirst: true,
+              hideControlWin: Boolean(payload.hideControlWin),
+            });
+            return;
+          }
           if (payload?.fromLiveStream) {
             await runFullResScan({
               forceShowOverlay: Boolean(payload.forceShowOverlay),
@@ -1000,22 +1565,15 @@
           }
         });
 
-        api.onResetWatcher(() => {
-          watcherEpoch++;
-          lastWatchPreScanSig = null;
-          lastPostOverlaySig = null;
-          lastPostOverlayBuf = null;
-          lastPostOverlayW = 0;
-          lastPostOverlayH = 0;
-          lastCommittedOverlayItems = [];
-          lastRejectedOpenSig = null;
-          pendingOpenSig = null;
-          openConfirmTicks = 0;
-          pendingChangeSig = null;
-          stableChangeTicks = 0;
-          postPaintDelayTicks = 0;
-          closedMissCount = 0;
-          hasVisibleOverlayTags = false;
+        api.onResetWatcher((zone) => {
+          if (zone === 'ritual') {
+            resetRitualWatcherState();
+          } else if (zone === 'stash') {
+            resetStashWatcherState();
+          } else {
+            resetStashWatcherState();
+            resetRitualWatcherState();
+          }
         });
 
         api.onState((state) => {
@@ -1024,12 +1582,29 @@
           if (!isScanning && typeof state?.stashOpen === 'boolean') {
             reportedStashOpen = state.stashOpen;
           }
+          if (!isScanning && typeof state?.ritualOpen === 'boolean') {
+            reportedRitualOpen = state.ritualOpen;
+          }
           if (Array.isArray(state?.liveOverlayItems)) {
             hasVisibleOverlayTags =
               state.liveOverlayItems.length > 0 &&
               state.overlayVisible !== false &&
               state.stashOpen !== false &&
               state.overlayCaptureMuted !== true;
+            if (hasVisibleOverlayTags) {
+              isOverlayTemporarilyHidden = false;
+            }
+          }
+          if (Array.isArray(state?.liveRitualItems)) {
+            hasVisibleRitualTags =
+              state.liveRitualItems.length > 0 &&
+              state.overlayVisible !== false &&
+              state.config?.ritualEnabled !== false &&
+              state.ritualOpen === true &&
+              state.ritualCaptureMuted !== true;
+            if (hasVisibleRitualTags) {
+              ritualTemporarilyHidden = false;
+            }
           }
           if (prevDisp !== undefined && prevDisp !== state?.config?.roi?.displayId) {
             stopStream();
@@ -1038,6 +1613,9 @@
             lastWatchPreScanSig = null;
             lastPostOverlaySig = null;
             lastPostOverlayBuf = null;
+            ritualWatchPreScanSig = null;
+            ritualPostOverlaySig = null;
+            ritualPostOverlayBuf = null;
           }
           prewarmIconsIfReady();
         });

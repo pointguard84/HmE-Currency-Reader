@@ -49,20 +49,21 @@
   </head>
   <body>
     <div id="slots"></div>
+    <div id="ritual-slots"></div>
 
     <script>
       /**
-       * 100% pure lightweight click-through overlay renderer (v2.11.0).
-       * Zero screen capture, zero canvas work, zero mouse events, zero ROI border frame.
-       * Positions every price tag using exact normalized display fractions (nx, ny, nw, nh)
-       * and normalized ROI fractions (xPct, bottomYPct, wPct) so alignment stays pixel-perfect
-       * across Windows 100%/125%/150%/200% DPI scaling and multi-monitor setups.
+       * 100% pure lightweight click-through dual-zone overlay renderer (v2.15.0).
+       * Renders Stash (#slots) and optional 2nd Ritual ROI (#ritual-slots) independently
+       * with zero screen capture, zero canvas work, zero mouse events, and zero ROI border frame.
        */
       const api = window.exileLensDesktop;
       const slotsEl = document.getElementById('slots');
+      const ritualSlotsEl = document.getElementById('ritual-slots');
 
       let currentState = null;
-      let lastRenderKey = '';
+      let lastStashRenderKey = '';
+      let lastRitualRenderKey = '';
 
       function formatStackPrice(chaosVal, divineRate, isQuad) {
         if (!Number.isFinite(chaosVal) || chaosVal <= 0) return '0d';
@@ -111,16 +112,13 @@
         return Array.isArray(tab?.items) ? tab.items : [];
       }
 
-      function buildRenderKey(state) {
-        const visible =
-          state.overlayVisible !== false &&
-          state.stashOpen !== false &&
-          state.overlayCaptureMuted !== true;
-        if (!visible) return 'HIDDEN';
+      function resolveRitualItems(state) {
+        return Array.isArray(state.liveRitualItems) ? state.liveRitualItems : [];
+      }
 
-        const roiBox = resolveRoiViewportBox(state.config?.roi);
-        const items = resolveLiveItems(state);
-        const divRate = Math.max(1, state.priceCache?.divineToChaos || 1);
+      function buildZoneRenderKey(visible, roi, items, divRate) {
+        if (!visible || !roi || items.length === 0) return 'HIDDEN';
+        const roiBox = resolveRoiViewportBox(roi);
         const roiPart = roiBox
           ? `${Math.round(roiBox.x)},${Math.round(roiBox.y)},${Math.round(roiBox.width)},${Math.round(roiBox.height)}`
           : 'none';
@@ -130,21 +128,8 @@
         return `${window.innerWidth}x${window.innerHeight}|${divRate}|${roiPart}|${itemPart}`;
       }
 
-      function renderOverlay() {
-        if (!currentState) return;
-        const key = buildRenderKey(currentState);
-        if (key === lastRenderKey) return;
-        lastRenderKey = key;
-
-        if (key === 'HIDDEN') {
-          slotsEl.textContent = '';
-          return;
-        }
-
-        const roiBox = resolveRoiViewportBox(currentState.config?.roi);
-
-        const items = resolveLiveItems(currentState);
-        const divineRate = Math.max(1, currentState.priceCache?.divineToChaos || 1);
+      function renderZoneTags(containerEl, roi, items, divineRate) {
+        const roiBox = resolveRoiViewportBox(roi);
         const frag = document.createDocumentFragment();
 
         for (const item of items) {
@@ -184,26 +169,82 @@
           frag.appendChild(label);
         }
 
-        slotsEl.textContent = '';
-        slotsEl.appendChild(frag);
+        containerEl.textContent = '';
+        containerEl.appendChild(frag);
+      }
+
+      function renderOverlay() {
+        if (!currentState) return;
+        const divineRate = Math.max(1, currentState.priceCache?.divineToChaos || 1);
+
+        // 1) Primary Stash Zone
+        const stashVisible =
+          currentState.overlayVisible !== false &&
+          currentState.stashOpen !== false &&
+          currentState.overlayCaptureMuted !== true;
+        const stashItems = resolveLiveItems(currentState);
+        const stashKey = buildZoneRenderKey(stashVisible, currentState.config?.roi, stashItems, divineRate);
+        if (stashKey !== lastStashRenderKey) {
+          lastStashRenderKey = stashKey;
+          if (stashKey === 'HIDDEN') {
+            slotsEl.textContent = '';
+          } else {
+            renderZoneTags(slotsEl, currentState.config?.roi, stashItems, divineRate);
+          }
+        }
+
+        // 2) Secondary Ritual Window Zone (independent from Stash & Summary)
+        const ritualVisible =
+          currentState.overlayVisible !== false &&
+          currentState.config?.ritualEnabled !== false &&
+          Boolean(currentState.config?.ritualRoi) &&
+          currentState.ritualOpen === true &&
+          currentState.ritualCaptureMuted !== true;
+        const ritualItems = resolveRitualItems(currentState);
+        const ritualKey = buildZoneRenderKey(
+          ritualVisible,
+          currentState.config?.ritualRoi,
+          ritualItems,
+          divineRate
+        );
+        if (ritualKey !== lastRitualRenderKey) {
+          lastRitualRenderKey = ritualKey;
+          if (ritualKey === 'HIDDEN') {
+            ritualSlotsEl.textContent = '';
+          } else {
+            renderZoneTags(ritualSlotsEl, currentState.config?.ritualRoi, ritualItems, divineRate);
+          }
+        }
       }
 
       window.addEventListener('resize', () => {
-        lastRenderKey = '';
+        lastStashRenderKey = '';
+        lastRitualRenderKey = '';
         renderOverlay();
       });
 
       window.__renderExileLensPreview = (state) => {
         currentState = state;
-        lastRenderKey = '';
+        lastStashRenderKey = '';
+        lastRitualRenderKey = '';
         renderOverlay();
       };
 
       if (api) {
         if (typeof api.onInstantHide === 'function') {
-          api.onInstantHide(() => {
-            lastRenderKey = 'HIDDEN';
-            slotsEl.textContent = '';
+          api.onInstantHide((zone) => {
+            if (zone === 'ritual') {
+              lastRitualRenderKey = 'HIDDEN';
+              ritualSlotsEl.textContent = '';
+            } else if (zone === 'all') {
+              lastStashRenderKey = 'HIDDEN';
+              lastRitualRenderKey = 'HIDDEN';
+              slotsEl.textContent = '';
+              ritualSlotsEl.textContent = '';
+            } else {
+              lastStashRenderKey = 'HIDDEN';
+              slotsEl.textContent = '';
+            }
           });
         }
         api.onState((state) => {

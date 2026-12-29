@@ -1991,6 +1991,202 @@ test('visionCore v2.14.0: evaluateTemplateMatchConfidence rejects false matches 
   assert.equal(/TABS_CACHE_SCHEMA_VERSION\s*=\s*6/.test(mainJs), true);
 });
 
+// =========================================================================
+// 17. v2.15.0 Upgrades: Hover-Hide Permanent Disappearance Fix +
+//     2nd ROI Region for PoE2 Ritual Altar Window (Combat-Safe & Isolated)
+// =========================================================================
+test('visionCore v2.15.0: evaluateOverlayRecoveryState guarantees transient hover-hide or mid-scan abort ALWAYS restores', () => {
+  // Hover tooltip triggered instant-hide while stash stayed open, then mouse moved away -> MUST restore!
+  const recovered = visionCore.evaluateOverlayRecoveryState({
+    reportedOpen: true,
+    hasVisibleTags: false,
+    isTemporarilyHidden: true,
+    committedItemCount: 14,
+    tabChanged: false,
+    slotChanged: false,
+  });
+  assert.equal(recovered.shouldRestore, true);
+  assert.equal(recovered.reason, 'transient-hide-recovered');
+
+  // Overlay tags cleared while panel still open & matching baseline -> MUST restore!
+  const silentBlank = visionCore.evaluateOverlayRecoveryState({
+    reportedOpen: true,
+    hasVisibleTags: false,
+    isTemporarilyHidden: false,
+    committedItemCount: 8,
+    tabChanged: false,
+    slotChanged: false,
+  });
+  assert.equal(silentBlank.shouldRestore, true);
+
+  // Panel closed -> NEVER restore
+  assert.equal(
+    visionCore.evaluateOverlayRecoveryState({
+      reportedOpen: false,
+      hasVisibleTags: false,
+      isTemporarilyHidden: true,
+      committedItemCount: 14,
+      tabChanged: false,
+      slotChanged: false,
+    }).shouldRestore,
+    false
+  );
+
+  // Tab actively switched -> wait for rescan, do NOT restore stale tags
+  assert.equal(
+    visionCore.evaluateOverlayRecoveryState({
+      reportedOpen: true,
+      hasVisibleTags: false,
+      isTemporarilyHidden: true,
+      committedItemCount: 14,
+      tabChanged: true,
+      slotChanged: false,
+    }).shouldRestore,
+    false
+  );
+
+  // Empty tab (0 items) -> nothing to restore
+  assert.equal(
+    visionCore.evaluateOverlayRecoveryState({
+      reportedOpen: true,
+      hasVisibleTags: false,
+      isTemporarilyHidden: true,
+      committedItemCount: 0,
+      tabChanged: false,
+      slotChanged: false,
+    }).shouldRestore,
+    false
+  );
+
+  // Already visible -> no redundant IPC
+  assert.equal(
+    visionCore.evaluateOverlayRecoveryState({
+      reportedOpen: true,
+      hasVisibleTags: true,
+      isTemporarilyHidden: false,
+      committedItemCount: 14,
+      tabChanged: false,
+      slotChanged: false,
+    }).shouldRestore,
+    false
+  );
+});
+
+test('visionCore v2.15.0: tooltip-occluded Stash stays valid under allowTooltipTolerance & Ritual verifier stays combat-safe', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const imgPath = path.resolve(__dirname, '..', '..', 'public', 'assets', 'aistudio', 'image_9cf29905.png');
+  assert.equal(fs.existsSync(imgPath), true);
+  const img = decodeTestPng(imgPath);
+
+  // Paint a large simulated PoE2 item hover tooltip (bright gold header + dark body + white/blue mods)
+  // covering ~32% of the Stash ROI including one edge, which previously caused verifyStashPanelFromRgba to fail!
+  const withTooltip = new Uint8ClampedArray(img.rgba);
+  const tx0 = Math.floor(img.width * 0.56);
+  const tx1 = Math.floor(img.width * 0.98);
+  const ty0 = Math.floor(img.height * 0.04);
+  const ty1 = Math.floor(img.height * 0.68);
+  for (let y = ty0; y < ty1; y++) {
+    for (let x = tx0; x < tx1; x++) {
+      const k = (y * img.width + x) * 4;
+      const isHeader = y < ty0 + 36;
+      const isTextStripe = !isHeader && y % 9 < 3 && x > tx0 + 18 && x < tx1 - 18;
+      if (isHeader) {
+        withTooltip[k] = 195;
+        withTooltip[k + 1] = 158;
+        withTooltip[k + 2] = 88;
+      } else if (isTextStripe) {
+        withTooltip[k] = 155;
+        withTooltip[k + 1] = 175;
+        withTooltip[k + 2] = 245;
+      } else {
+        withTooltip[k] = 14;
+        withTooltip[k + 1] = 15;
+        withTooltip[k + 2] = 22;
+      }
+      withTooltip[k + 3] = 255;
+    }
+  }
+
+  const tooltipCheck = visionCore.verifyStashPanelFromRgba(withTooltip, img.width, img.height, {
+    allowTooltipTolerance: true,
+  });
+  assert.equal(
+    tooltipCheck.isRealStash,
+    true,
+    `Tooltip-covered Stash Tab must still verify under allowTooltipTolerance (reason: ${tooltipCheck.reason})`
+  );
+
+  // Authentic PoE2 panel with indigo slots passes verifyRitualPanelFromRgba AND always enforces item match confirm
+  const ritualValid = visionCore.verifyRitualPanelFromRgba(img.rgba, img.width, img.height);
+  assert.equal(ritualValid.isRealRitual, true);
+  assert.equal(ritualValid.needsItemMatchConfirm, true, 'Ritual MUST always require >= 1 real poe.ninja item match');
+  assert.ok(ritualValid.slotsCount >= 1);
+
+  // Synthetic dark chaotic 3D combat scene (no 2D UI frame, no indigo slots) MUST be rejected by verifyRitualPanelFromRgba
+  const cw = 320;
+  const ch = 320;
+  const combatRgba = new Uint8ClampedArray(cw * ch * 4);
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) {
+      const k = (y * cw + x) * 4;
+      const wave = Math.sin(x * 0.13 + y * 0.09) * Math.cos(x * 0.05 - y * 0.11);
+      const fire = x > 110 && x < 170 && y > 100 && y < 160;
+      combatRgba[k] = fire ? 220 : Math.max(0, Math.min(255, Math.round(28 + wave * 20)));
+      combatRgba[k + 1] = fire ? 90 : Math.max(0, Math.min(255, Math.round(22 + wave * 15)));
+      combatRgba[k + 2] = fire ? 25 : Math.max(0, Math.min(255, Math.round(20 + wave * 14)));
+      combatRgba[k + 3] = 255;
+    }
+  }
+  const ritualCombat = visionCore.verifyRitualPanelFromRgba(combatRgba, cw, ch);
+  assert.equal(ritualCombat.isRealRitual, false, 'Dark map combat with fireballs must NEVER open Ritual overlay');
+});
+
+test('v2.15.0 architecture: hover-hide in-place recovery + 2nd Ritual ROI wiring & strict tabsCache isolation', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const readSrc = (f) => fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8');
+
+  const mainJs = readSrc('main.cjs');
+  const preloadJs = readSrc('preload.cjs');
+  const scannerHtml = readSrc('scanner.html');
+  const overlayHtml = readSrc('overlay.html');
+  const roiSelectorHtml = readSrc('roi-selector.html');
+  const controlHtml = readSrc('control.html');
+
+  // 1. Hover-hide recovery wiring
+  assert.equal(/vc\.evaluateOverlayRecoveryState/.test(scannerHtml), true, 'scanner.html must invoke evaluateOverlayRecoveryState');
+  assert.equal(/allowTooltipTolerance:\s*true/.test(scannerHtml), true, 'scanner.html must use allowTooltipTolerance during open tab-switch checks');
+  assert.equal(
+    /overlayCaptureMuted\s*\|\|\s*liveOverlayItems\.length\s*===\s*0/.test(mainJs),
+    true,
+    'main.cjs report-stash-visibility must restore cached overlay even when stashOpen stayed true'
+  );
+
+  // 2. 2nd Ritual ROI full end-to-end wiring
+  assert.equal(/exilelens:report-ritual-visibility/.test(mainJs) && /reportRitualVisibility/.test(preloadJs), true);
+  assert.equal(/exilelens:commit-ritual-scan/.test(mainJs) && /commitRitualScan/.test(preloadJs), true);
+  assert.equal(/exilelens:clear-ritual-roi/.test(mainJs) && /clearRitualRoi/.test(preloadJs), true);
+  assert.equal(/exilelens:toggle-ritual-enabled/.test(mainJs) && /toggleRitualEnabled/.test(preloadJs), true);
+  assert.equal(/exilelens:trigger-ritual-scan/.test(mainJs) && /triggerRitualScan/.test(preloadJs), true);
+
+  // 3. Strict Ritual isolation from Stash tabsCache & Summary
+  const commitRitualMatch = mainJs.match(/ipcMain\.handle\('exilelens:commit-ritual-scan'[\s\S]*?\n\}\);/);
+  assert.ok(commitRitualMatch, 'main.cjs must define exilelens:commit-ritual-scan');
+  assert.equal(/tabsCache/.test(commitRitualMatch[0]), false, 'commit-ritual-scan must NEVER mutate tabsCache');
+  assert.equal(/persistTabsCache/.test(commitRitualMatch[0]), false, 'commit-ritual-scan must NEVER write tabs-cache.json');
+
+  // 4. Overlay dual-zone independent DOM layers & zone-aware instant-hide
+  assert.equal(/id="slots"/.test(overlayHtml) && /id="ritual-slots"/.test(overlayHtml), true);
+  assert.equal(/zone === 'ritual'/.test(overlayHtml), true);
+
+  // 5. ROI selector & Control Panel Ritual UI
+  assert.equal(/target === 'ritual'|params\.get\('target'\) === 'ritual'/.test(roiSelectorHtml), true);
+  assert.equal(/id="ritualRoiBtn"/.test(controlHtml) && /id="ritualScanBtn"/.test(controlHtml) && /id="ritualEnabledCheck"/.test(controlHtml), true);
+  assert.equal(/async function watchRitualStep/.test(scannerHtml), true);
+});
+
+
 
 
 

@@ -60,12 +60,25 @@
         padding: 3px 7px;
         border-radius: 3px;
       }
+      body.ritual #hint {
+        border-color: rgba(217, 95, 79, 0.8);
+        color: #f6d5ce;
+      }
+      body.ritual #selection {
+        border-color: #d95f4f;
+        background: rgba(217, 95, 79, 0.14);
+        box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.8), inset 0 0 0 1px rgba(246, 213, 206, 0.35);
+      }
+      body.ritual #dims {
+        color: #f6d5ce;
+        border-color: rgba(217, 95, 79, 0.55);
+      }
     </style>
   </head>
   <body>
     <div id="hint">
-      <strong>EXILELENS</strong>
-      Ziehe das Rechteck exakt über dein PoE2-Stash-Fenster (Special, Normal oder Quad) · ESC bricht ab
+      <strong id="hintBrand">EXILELENS</strong>
+      <span id="hintCopy">Ziehe das Rechteck exakt über dein PoE2-Stash-Fenster (Special, Normal oder Quad) · ESC bricht ab</span>
     </div>
     <div id="selection"><span id="dims"></span></div>
 
@@ -73,6 +86,16 @@
       const api = window.exileLensDesktop;
       const sel = document.getElementById('selection');
       const dims = document.getElementById('dims');
+      const params = new URLSearchParams(window.location.search);
+      const roiTarget = params.get('target') === 'ritual' ? 'ritual' : 'stash';
+
+      if (roiTarget === 'ritual') {
+        document.body.classList.add('ritual');
+        document.getElementById('hintBrand').textContent = 'EXILELENS · RITUAL';
+        document.getElementById('hintCopy').textContent =
+          'Ziehe das Rechteck exakt über dein PoE2-Ritual-Fenster (Gunst / Angebote) · ESC bricht ab';
+      }
+
       let startX = 0;
       let startY = 0;
       let dragging = false;
@@ -119,6 +142,7 @@
           // Send BOTH pixel dimensions AND exact normalized 0..1 viewport fractions
           // so capture & overlay remain pixel-exact at 100%/125%/150%/200% Windows DPI scaling
           api.saveRoi({
+            target: roiTarget,
             x: Math.round(x),
             y: Math.round(y),
             width: Math.round(width),

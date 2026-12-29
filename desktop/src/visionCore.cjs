@@ -1114,19 +1114,31 @@
       minEdgeDarkRatio >= 0.68 &&
       hasStashTexture;
 
-    // Tooltip-tolerant stay-open check: once a Stash Tab is verified open, hovering over items
-    // shows bright PoE2 item tooltips inside the ROI without altering the dark outer frame.
+    // Tooltip-tolerant stay-open check: once a Stash/Ritual window is verified open, hovering over items
+    // can display a large bright PoE2 item tooltip covering part of the panel and one border edge.
     const isStillOpen =
       isOpen ||
       (!isHdrDarkenedGameplay &&
-        darkRatio >= 0.62 &&
-        veryBrightRatio <= 0.18 &&
-        borderDarkRatio >= 0.60 &&
+        darkRatio >= 0.54 &&
+        veryBrightRatio <= 0.24 &&
+        borderDarkRatio >= 0.48 &&
+        hasStashTexture);
+
+    // Ritual Altar Tribute window candidate (allows Ritual's dark-crimson/gold ornate border while
+    // strictly rejecting bright gameplay; always gated by full-res UI geometry + real poe.ninja item match!)
+    const isRitualCandidate =
+      isOpen ||
+      (!isHdrDarkenedGameplay &&
+        darkRatio >= 0.70 &&
+        bright100Ratio <= 0.16 &&
+        veryBrightRatio <= 0.12 &&
+        borderDarkRatio >= 0.58 &&
         hasStashTexture);
 
     return {
       isOpen,
       isStillOpen,
+      isRitualCandidate,
       darkRatio: Number(darkRatio.toFixed(3)),
       veryBrightRatio: Number(veryBrightRatio.toFixed(3)),
       bright45Ratio: Number(bright45Ratio.toFixed(3)),
@@ -1137,6 +1149,37 @@
       borderDarkRatio: Number(borderDarkRatio.toFixed(3)),
       minEdgeDarkRatio: Number(minEdgeDarkRatio.toFixed(3)),
     };
+  }
+
+  /**
+   * Pure state-machine invariant guaranteeing an overlay temporarily hidden during a transient
+   * item-hover tooltip or mid-scan abort ALWAYS recovers the moment the live frame returns
+   * to matching the verified panel (`!tabChanged && !slotChanged`).
+   */
+  function evaluateOverlayRecoveryState({
+    reportedOpen = false,
+    hasVisibleTags = false,
+    isTemporarilyHidden = false,
+    committedItemCount = 0,
+    tabChanged = false,
+    slotChanged = false,
+  } = {}) {
+    if (!reportedOpen) {
+      return { shouldRestore: false, reason: 'panel-closed' };
+    }
+    if (tabChanged || slotChanged) {
+      return { shouldRestore: false, reason: 'frame-changed' };
+    }
+    if (committedItemCount <= 0) {
+      return { shouldRestore: false, reason: 'no-cached-items' };
+    }
+    if (isTemporarilyHidden || !hasVisibleTags) {
+      return {
+        shouldRestore: true,
+        reason: isTemporarilyHidden ? 'transient-hide-recovered' : 'hidden-tags-restored',
+      };
+    }
+    return { shouldRestore: false, reason: 'already-visible' };
   }
 
   /**
@@ -1718,7 +1761,7 @@
    * Guarantees that hovering over the Stash chest in Hideout or fighting on dark PoE2 Maps NEVER
    * opens the Summary/Overlay — only an authentic opened PoE2 Stash Tab (full or empty) passes.
    */
-  function verifyStashPanelFromRgba(rgba, width, height) {
+  function verifyStashPanelFromRgba(rgba, width, height, options = {}) {
     if (!rgba || width < 120 || height < 120) {
       return {
         isRealStash: false,
@@ -1729,6 +1772,7 @@
         needsItemMatchConfirm: false,
       };
     }
+    const allowTooltipTolerance = Boolean(options && options.allowTooltipTolerance);
     const tw = 64;
     const th = 64;
     const thumb = new Uint8ClampedArray(tw * th * 4);
@@ -1746,7 +1790,8 @@
       }
     }
     const frameCheck = detectStashOpenFromThumbnail(thumb, tw, th, { x: 0, y: 0, w: 1, h: 1 }, 'rgba');
-    if (!frameCheck.isOpen) {
+    const framePassed = allowTooltipTolerance ? frameCheck.isStillOpen : frameCheck.isOpen;
+    if (!framePassed) {
       return {
         isRealStash: false,
         reason: 'not-dark-stash-frame',
@@ -1829,6 +1874,94 @@
       emptySpecialSlots,
       uiGeo,
       needsItemMatchConfirm: false,
+    };
+  }
+
+  /**
+   * Combat-safe structural verification for the 2nd ROI (PoE2 Ritual Altar Tribute/Favour window).
+   * Because Ritual Altars are opened inside dark maps, this strictly requires:
+   *  1) Dark UI panel (tolerating Ritual's dark-crimson/gold frame or open hover tooltip)
+   *  2) Crisp 2D axis-aligned UI frame borders (rejecting 3D map terrain & combat particles)
+   *  3) Strict PoE2 indigo occupied item slots (never chroma-invariant 2B-bright-fallback)
+   *  4) Always sets `needsItemMatchConfirm: true` so >= 1 real poe.ninja item MUST match
+   *     before the Ritual price overlay ever becomes visible!
+   */
+  function verifyRitualPanelFromRgba(rgba, width, height, options = {}) {
+    if (!rgba || width < 96 || height < 96) {
+      return {
+        isRealRitual: false,
+        reason: 'too-small',
+        slotsCount: 0,
+        needsItemMatchConfirm: true,
+      };
+    }
+    const allowTooltipTolerance = Boolean(options && options.allowTooltipTolerance);
+    const tw = 64;
+    const th = 64;
+    const thumb = new Uint8ClampedArray(tw * th * 4);
+    for (let ty = 0; ty < th; ty++) {
+      const sy = Math.min(height - 1, Math.floor(((ty + 0.5) * height) / th));
+      const rowOff = sy * width;
+      for (let tx = 0; tx < tw; tx++) {
+        const sx = Math.min(width - 1, Math.floor(((tx + 0.5) * width) / tw));
+        const sk = (rowOff + sx) * 4;
+        const dk = (ty * tw + tx) * 4;
+        thumb[dk] = rgba[sk];
+        thumb[dk + 1] = rgba[sk + 1];
+        thumb[dk + 2] = rgba[sk + 2];
+        thumb[dk + 3] = 255;
+      }
+    }
+    const frameCheck = detectStashOpenFromThumbnail(thumb, tw, th, { x: 0, y: 0, w: 1, h: 1 }, 'rgba');
+    const framePassed = allowTooltipTolerance ? frameCheck.isStillOpen : frameCheck.isRitualCandidate;
+    if (!framePassed) {
+      return {
+        isRealRitual: false,
+        reason: 'not-dark-ritual-frame',
+        slotsCount: 0,
+        needsItemMatchConfirm: true,
+      };
+    }
+
+    const uiGeo = measureStashUiGeometry(rgba, width, height);
+    const hasRitualUiFrame =
+      uiGeo.hasUiFrame ||
+      (uiGeo.hLongRuns >= 12 && uiGeo.vLongRuns >= 12 && uiGeo.axialRatio >= 0.44);
+    if (!hasRitualUiFrame) {
+      return {
+        isRealRitual: false,
+        reason: 'no-ui-frame',
+        slotsCount: 0,
+        uiGeo,
+        needsItemMatchConfirm: true,
+      };
+    }
+
+    const det = detectOccupiedSlotsFromRgba(rgba, width, height);
+    const isStrictIndigoPass =
+      Boolean(det) &&
+      det.detectionPass !== '2B-bright-fallback' &&
+      Array.isArray(det.slots) &&
+      det.slots.length > 0;
+    const strictSlotsCount = isStrictIndigoPass ? det.slots.length : 0;
+
+    if (strictSlotsCount >= 1) {
+      return {
+        isRealRitual: true,
+        reason: 'ritual-occupied-slots',
+        slotsCount: strictSlotsCount,
+        detectionPass: det.detectionPass,
+        uiGeo,
+        needsItemMatchConfirm: true,
+      };
+    }
+
+    return {
+      isRealRitual: false,
+      reason: 'no-ritual-slots',
+      slotsCount: 0,
+      uiGeo,
+      needsItemMatchConfirm: true,
     };
   }
 
@@ -2985,6 +3118,7 @@
     alignSlotRowBaselines,
     detectOccupiedSlotsFromRgba,
     detectStashOpenFromThumbnail,
+    evaluateOverlayRecoveryState,
     computeRoiSignatureRgb,
     compareRoiSignatures,
     haveOverlaidSlotsChanged,
@@ -2992,6 +3126,7 @@
     detectEmptySpecialTabSlotsFromRgba,
     measureStashUiGeometry,
     verifyStashPanelFromRgba,
+    verifyRitualPanelFromRgba,
     detectBottomRightRomanStrokes,
     extractIsolatedStackDigits,
     recognizeStackCountFromRgba,

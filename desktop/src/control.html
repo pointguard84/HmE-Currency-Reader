@@ -444,6 +444,33 @@
       .diag-hint.warn {
         color: #e8b86d;
       }
+      .ritual-box {
+        padding: 9px 11px;
+        background: #0d1018;
+        border: 1px solid #2b232a;
+        border-radius: 5px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+      .ritual-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .ritual-title {
+        font-size: 12px;
+        font-weight: 600;
+        color: #f0d0c8;
+      }
+      .ritual-meta {
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 10.5px;
+        color: #9ba2b5;
+      }
       .repo-input { flex: 1; min-width: 170px; }
       .branch-input { width: 92px; }
       .check-label {
@@ -506,7 +533,7 @@
 
       <div class="status-line" id="statusBar">
         <span id="statusText">Standby — Overlay erscheint automatisch beim Öffnen des Stash (Summary per Button oder F9).</span>
-        <span class="mono" id="versionTag">v2.14.0 · 100% Lokal</span>
+        <span class="mono" id="versionTag">v2.15.0 · 100% Lokal</span>
       </div>
 
       <section class="workspace">
@@ -567,6 +594,23 @@
               <span>Automatisch scannen &amp; speichern bei Tab- / Unter-Tab-Wechsel</span>
             </label>
           </div>
+          <div class="ritual-box">
+            <div class="ritual-head">
+              <div class="ritual-title">2. Bereich · Ritual-Fenster (Gunst / Angebote)</div>
+              <div class="actions">
+                <button id="ritualRoiBtn" style="padding:5px 9px;font-size:11px;">Ritual-ROI wählen</button>
+                <button id="ritualScanBtn" style="padding:5px 9px;font-size:11px;" disabled>Ritual scannen</button>
+                <button class="danger" id="clearRitualRoiBtn" style="padding:5px 8px;font-size:11px;display:none;">Löschen</button>
+              </div>
+            </div>
+            <label class="check-label">
+              <input type="checkbox" id="ritualEnabledCheck" checked />
+              <span>Preise im Ritual-Fenster automatisch einblenden (zählt nicht ins Stash-Summary)</span>
+            </label>
+            <div class="ritual-meta" id="ritualRoiStatus">
+              Nicht konfiguriert — ziehe den 2. Bereich über dein PoE2 Ritual-Fenster.
+            </div>
+          </div>
           <div class="diag-box" id="diagBox">
             <img id="diagThumb" class="diag-thumb" alt="Letzter Scan-Ausschnitt" />
             <div class="diag-meta">
@@ -626,7 +670,21 @@
         document.getElementById('roiBtn').onclick = () => {
           const sel = document.getElementById('displaySelect');
           const id = sel && sel.value ? Number(sel.value) : undefined;
-          api.openRoiSelector(Number.isFinite(id) ? id : undefined);
+          api.openRoiSelector(Number.isFinite(id) ? id : undefined, 'stash');
+        };
+        document.getElementById('ritualRoiBtn').onclick = () => {
+          const sel = document.getElementById('displaySelect');
+          const id = sel && sel.value ? Number(sel.value) : undefined;
+          api.openRoiSelector(Number.isFinite(id) ? id : undefined, 'ritual');
+        };
+        document.getElementById('ritualScanBtn').onclick = () => {
+          if (typeof api.triggerRitualScan === 'function') api.triggerRitualScan();
+        };
+        document.getElementById('clearRitualRoiBtn').onclick = () => {
+          if (typeof api.clearRitualRoi === 'function') api.clearRitualRoi();
+        };
+        document.getElementById('ritualEnabledCheck').onchange = (e) => {
+          if (typeof api.toggleRitualEnabled === 'function') api.toggleRitualEnabled(e.target.checked);
         };
         document.getElementById('displaySelect').onchange = (e) => {
           const id = Number(e.target.value);
@@ -734,7 +792,7 @@
           `Liga: ${p.league || 'Lädt...'} · ${catCount} Kategorien aktiv · Preise in Divine · Stündlicher Sync` +
           (p.offlineFallback ? ' · Offline-Cache aktiv' : '');
         document.getElementById('versionTag').textContent =
-          `v${state.appVersion || '2.14.0'} · 100% Lokal`;
+          `v${state.appVersion || '2.15.0'} · 100% Lokal`;
 
         document.getElementById('kpiTotalDiv').textContent = fmtDiv(sum.grandTotalDivine || 0);
         document.getElementById('kpiTotalTabs').textContent =
@@ -771,6 +829,33 @@
         const autoShowCheck = document.getElementById('summaryAutoShowCheck');
         if (autoShowCheck) autoShowCheck.checked = Boolean(state.config?.summaryAutoShow);
         document.getElementById('autoScanCheck').checked = Boolean(state.config?.autoScanOnChange);
+
+        // Render 2nd Ritual ROI controls & status
+        const ritualRoi = state.config?.ritualRoi || null;
+        const ritualEnabled = state.config?.ritualEnabled !== false;
+        const ritualCheck = document.getElementById('ritualEnabledCheck');
+        const ritualScanBtn = document.getElementById('ritualScanBtn');
+        const clearRitualBtn = document.getElementById('clearRitualRoiBtn');
+        const ritualStatusEl = document.getElementById('ritualRoiStatus');
+        if (ritualCheck) ritualCheck.checked = ritualEnabled;
+        if (ritualScanBtn) ritualScanBtn.disabled = !ritualRoi;
+        if (clearRitualBtn) clearRitualBtn.style.display = ritualRoi ? 'inline-block' : 'none';
+        if (ritualStatusEl) {
+          if (!ritualRoi) {
+            ritualStatusEl.textContent =
+              'Nicht konfiguriert — ziehe den 2. Bereich über dein PoE2 Ritual-Fenster.';
+          } else if (!ritualEnabled) {
+            ritualStatusEl.textContent =
+              `${ritualRoi.width} × ${ritualRoi.height} px (X ${ritualRoi.x} · Y ${ritualRoi.y}) · Pausiert`;
+          } else if (state.ritualOpen) {
+            const cnt = Array.isArray(state.liveRitualItems) ? state.liveRitualItems.length : 0;
+            ritualStatusEl.textContent =
+              `${ritualRoi.width} × ${ritualRoi.height} px · Ritual aktiv (${cnt} Items mit Preis)`;
+          } else {
+            ritualStatusEl.textContent =
+              `${ritualRoi.width} × ${ritualRoi.height} px (X ${ritualRoi.x} · Y ${ritualRoi.y}) · Standby (Ritual zu)`;
+          }
+        }
 
         // Populate Spiel-Monitor selector
         const displaySel = document.getElementById('displaySelect');

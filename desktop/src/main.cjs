@@ -36,9 +36,9 @@ const {
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.14.0';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.15.0';
   } catch {
-    return '2.14.0';
+    return '2.15.0';
   }
 })();
 
@@ -158,10 +158,15 @@ let tabsCache;
 let liveOverlayItems = [];
 let lastVerifiedLiveItems = [];
 let overlayEpoch = 0;
+let liveRitualItems = [];
+let lastVerifiedRitualItems = [];
+let ritualOverlayEpoch = 0;
 let activeTabId = 'currency';
 let overlayEnabled = true;
 let stashOpen = false;
+let ritualOpen = false;
 let overlayCaptureMuted = false;
+let ritualCaptureMuted = false;
 let summaryDismissedForSession = false;
 let summaryManualOverride = false;
 let summaryProgrammaticMove = false;
@@ -194,6 +199,7 @@ let scannerWin = null;
 let summaryWin = null;
 let roiWin = null;
 let roiTargetDisplayId = null;
+let roiSelectorTarget = 'stash';
 let controlWin = null;
 let tray = null;
 
@@ -223,13 +229,17 @@ function buildStatePayload() {
     tabsCache,
     liveOverlayItems,
     overlayEpoch,
+    liveRitualItems,
+    ritualOverlayEpoch,
     summary: buildOverOneDivineSummary(tabsCache, divineRate),
     summaryVisible: Boolean(summaryWin && !summaryWin.isDestroyed() && summaryWin.isVisible()),
     activeTabId,
     overlayVisible: overlayEnabled,
     overlayCaptureMuted,
+    ritualCaptureMuted,
     roiSelectorOpen: Boolean(roiWin && !roiWin.isDestroyed()),
     stashOpen,
+    ritualOpen,
     isScanning,
     lastScanStatus,
     lastScanDiagnostics,
@@ -337,7 +347,7 @@ function syncSummaryWindowVisibility() {
 
 function syncOverlayWindowVisibility() {
   if (!overlayWin || overlayWin.isDestroyed()) return;
-  const shouldShow = Boolean(overlayEnabled && stashOpen && !roiWin);
+  const shouldShow = Boolean(overlayEnabled && (stashOpen || ritualOpen) && !roiWin);
   if (shouldShow) {
     if (!overlayWin.isVisible()) {
       syncOverlayWindowBounds();
@@ -381,6 +391,8 @@ function recalculateTabsFromPrices() {
   }
   liveOverlayItems = liveOverlayItems.map((i) => remapItemWithPrices(i, prices, divRate));
   lastVerifiedLiveItems = lastVerifiedLiveItems.map((i) => remapItemWithPrices(i, prices, divRate));
+  liveRitualItems = liveRitualItems.map((i) => remapItemWithPrices(i, prices, divRate));
+  lastVerifiedRitualItems = lastVerifiedRitualItems.map((i) => remapItemWithPrices(i, prices, divRate));
   persistTabsCache();
 }
 
@@ -696,6 +708,7 @@ function beginScanWatchdog() {
     if (isScanning) {
       isScanning = false;
       overlayCaptureMuted = false;
+      ritualCaptureMuted = false;
       lastError = 'Scan-Zeitüberschreitung (90 s) — bitte erneut versuchen.';
       lastScanStatus = lastError;
       broadcastState({ includeOverlay: true, includeScanner: false });
@@ -723,10 +736,33 @@ function triggerManualLiveScan({ forceShowOverlay = true } = {}) {
   broadcastState({ includeOverlay: false, includeScanner: false });
 
   scannerWin.webContents.send('exilelens:run-local-scan', {
+    zone: 'stash',
     fromLiveStream: true,
     forceShowOverlay,
     hideControlWin: true,
     roi: config.roi,
+  });
+  return true;
+}
+
+function triggerManualRitualScan({ forceShowOverlay = true } = {}) {
+  if (isScanning || !scannerWin || scannerWin.isDestroyed() || !config?.ritualRoi) return false;
+  if (forceShowOverlay) {
+    ritualOpen = true;
+    syncOverlayWindowVisibility();
+  }
+  isScanning = true;
+  beginScanWatchdog();
+  lastError = null;
+  lastScanStatus = 'Erfasse Ritual-Fenster (2. Bereich) & erkenne Items lokal...';
+  broadcastState({ includeOverlay: false, includeScanner: false });
+
+  scannerWin.webContents.send('exilelens:run-local-scan', {
+    zone: 'ritual',
+    fromLiveStream: true,
+    forceShowOverlay,
+    hideControlWin: true,
+    roi: config.ritualRoi,
   });
   return true;
 }
@@ -846,16 +882,21 @@ function toggleSummaryWindow() {
   }
 }
 
-function openRoiSelectorWindow(requestedDisplayId) {
+function openRoiSelectorWindow(requestedDisplayId, target = 'stash') {
+  const nextTarget = target === 'ritual' ? 'ritual' : 'stash';
   if (roiWin && !roiWin.isDestroyed()) {
-    roiWin.focus();
-    return;
+    if (roiSelectorTarget === nextTarget) {
+      roiWin.focus();
+      return;
+    }
+    roiWin.close();
   }
+  roiSelectorTarget = nextTarget;
   const disp = resolveTargetDisplay(requestedDisplayId ?? config?.roi?.displayId);
   roiTargetDisplayId = disp.id;
   const { x, y, width, height } = disp.bounds;
 
-  // Hide overlay & summary while drawing new ROI so user sees the clean PoE2 stash frame
+  // Hide overlay & summary while drawing new ROI so user sees the clean PoE2 frame
   if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible()) {
     overlayWin.hide();
   }
@@ -882,7 +923,9 @@ function openRoiSelectorWindow(requestedDisplayId) {
   });
   roiWin.setAlwaysOnTop(true, 'screen-saver');
   roiWin.setBounds(disp.bounds, false);
-  roiWin.loadFile(path.join(__dirname, 'roi-selector.html'));
+  roiWin.loadFile(path.join(__dirname, 'roi-selector.html'), {
+    query: { target: roiSelectorTarget },
+  });
   broadcastState({ includeOverlay: false, includeScanner: true });
 
   roiWin.on('closed', () => {
@@ -983,7 +1026,8 @@ function createSystemTray() {
     Menu.buildFromTemplate([
       { label: 'Steuerung öffnen', click: () => createControlWindow() },
       { label: `Top 15 Summary ein-/ausblenden (${config.hotkey})`, click: () => toggleSummaryWindow() },
-      { label: 'Erfassungsbereich (ROI) wählen', click: () => openRoiSelectorWindow() },
+      { label: 'Erfassungsbereich (Stash ROI) wählen', click: () => openRoiSelectorWindow(undefined, 'stash') },
+      { label: 'Ritual-Bereich (2. ROI) wählen', click: () => openRoiSelectorWindow(undefined, 'ritual') },
       { label: 'Bereich jetzt scannen', click: () => triggerManualLiveScan({ forceShowOverlay: true }) },
       { type: 'separator' },
       {
@@ -1066,8 +1110,13 @@ app.whenReady().then(async () => {
     y: display.y + Math.round((display.height - initSummarySz.height) / 2),
   };
 
+  const savedRitualRoi =
+    savedConfig?.ritualRoi && typeof savedConfig.ritualRoi === 'object' ? savedConfig.ritualRoi : null;
+
   config = {
     roi: defaultRoi,
+    ritualRoi: null,
+    ritualEnabled: true,
     hotkey: 'F9',
     summaryPosition: centeredSummaryPos,
     summaryPositionCustomized: false,
@@ -1077,6 +1126,9 @@ app.whenReady().then(async () => {
     extraCategories: [],
     ...savedConfig,
     roi: mergedRoi,
+    ritualRoi: savedRitualRoi ? { ...savedRitualRoi } : null,
+    ritualEnabled:
+      savedConfig?.ritualEnabled !== undefined ? Boolean(savedConfig.ritualEnabled) : true,
     summaryAutoShow: Boolean(savedConfig?.summaryAutoShow),
     summaryPositionCustomized: Boolean(savedConfig?.summaryPositionCustomized),
     summaryPosition:
@@ -1094,25 +1146,30 @@ app.whenReady().then(async () => {
     },
   };
 
-  if (
-    !Number.isFinite(config.roi.nx) ||
-    !Number.isFinite(config.roi.ny) ||
-    !Number.isFinite(config.roi.nw) ||
-    !Number.isFinite(config.roi.nh) ||
-    config.roi.nw <= 0.02 ||
-    config.roi.nh <= 0.02
-  ) {
-    const disp = resolveTargetDisplay(config.roi.displayId);
-    const dw = Math.max(1, config.roi.displayWidth || disp.bounds.width);
-    const dh = Math.max(1, config.roi.displayHeight || disp.bounds.height);
-    config.roi.nx = Math.max(0, Math.min(0.98, (Number(config.roi.x) || 0) / dw));
-    config.roi.ny = Math.max(0, Math.min(0.98, (Number(config.roi.y) || 0) / dh));
-    config.roi.nw = Math.max(0.02, Math.min(1, (Number(config.roi.width) || 600) / dw));
-    config.roi.nh = Math.max(0.02, Math.min(1, (Number(config.roi.height) || 600) / dh));
-    config.roi.displayId = disp.id;
-    config.roi.displayWidth = disp.bounds.width;
-    config.roi.displayHeight = disp.bounds.height;
+  function ensureNormalizedRoiBox(box) {
+    if (!box) return;
+    if (
+      !Number.isFinite(box.nx) ||
+      !Number.isFinite(box.ny) ||
+      !Number.isFinite(box.nw) ||
+      !Number.isFinite(box.nh) ||
+      box.nw <= 0.02 ||
+      box.nh <= 0.02
+    ) {
+      const disp = resolveTargetDisplay(box.displayId ?? config.roi.displayId);
+      const dw = Math.max(1, box.displayWidth || disp.bounds.width);
+      const dh = Math.max(1, box.displayHeight || disp.bounds.height);
+      box.nx = Math.max(0, Math.min(0.98, (Number(box.x) || 0) / dw));
+      box.ny = Math.max(0, Math.min(0.98, (Number(box.y) || 0) / dh));
+      box.nw = Math.max(0.02, Math.min(1, (Number(box.width) || 400) / dw));
+      box.nh = Math.max(0.02, Math.min(1, (Number(box.height) || 400) / dh));
+      box.displayId = disp.id;
+      box.displayWidth = disp.bounds.width;
+      box.displayHeight = disp.bounds.height;
+    }
   }
+  ensureNormalizedRoiBox(config.roi);
+  if (config.ritualRoi) ensureNormalizedRoiBox(config.ritualRoi);
 
   priceCache = readJsonSafe(paths.prices, {
     league: 'Lädt...',
@@ -1251,6 +1308,7 @@ ipcMain.handle('exilelens:capture-roi-native', async (_evt, norm, displayId, opt
     }
 
     const captureEpoch = overlayEpoch;
+    const ritualCaptureEpoch = ritualOverlayEpoch;
     const sf = Math.max(1, Number(disp.scaleFactor) || 1);
     let reqW = Math.max(320, Math.round(disp.bounds.width * sf));
     let reqH = Math.max(240, Math.round(disp.bounds.height * sf));
@@ -1306,6 +1364,7 @@ ipcMain.handle('exilelens:capture-roi-native', async (_evt, norm, displayId, opt
         height: bh,
         format: 'bgra',
         captureEpoch,
+        ritualCaptureEpoch,
         displayId: disp.id,
         hidControl,
       };
@@ -1316,6 +1375,7 @@ ipcMain.handle('exilelens:capture-roi-native', async (_evt, norm, displayId, opt
       width: bw,
       height: bh,
       captureEpoch,
+      ritualCaptureEpoch,
       displayId: disp.id,
       hidControl,
     };
@@ -1382,7 +1442,7 @@ ipcMain.handle('exilelens:report-stash-visibility', (_evt, isOpen, opts) => {
         summaryManualOverride = false;
       }
       if (overlayWin && !overlayWin.isDestroyed()) {
-        overlayWin.webContents.send('exilelens:instant-hide');
+        overlayWin.webContents.send('exilelens:instant-hide', 'stash');
       }
     } else {
       overlayCaptureMuted = false;
@@ -1392,38 +1452,119 @@ ipcMain.handle('exilelens:report-stash-visibility', (_evt, isOpen, opts) => {
           ? lastVerifiedLiveItems
           : [];
       if (liveOverlayItems.length === 0 && overlayWin && !overlayWin.isDestroyed()) {
-        overlayWin.webContents.send('exilelens:instant-hide');
+        overlayWin.webContents.send('exilelens:instant-hide', 'stash');
       }
     }
+    syncOverlayWindowVisibility();
+    broadcastState({ includeOverlay: true, includeScanner: true });
+  } else if (
+    next &&
+    restoreCachedTab &&
+    (overlayCaptureMuted || liveOverlayItems.length === 0) &&
+    Array.isArray(lastVerifiedLiveItems) &&
+    lastVerifiedLiveItems.length > 0
+  ) {
+    // CRITICAL Hover-Hide Recovery: restore overlay immediately when a transient item-hover tooltip
+    // triggered instant-hide while stashOpen stayed true!
+    overlayCaptureMuted = false;
+    liveOverlayItems = lastVerifiedLiveItems;
     syncOverlayWindowVisibility();
     broadcastState({ includeOverlay: true, includeScanner: true });
   } else if (!next && liveOverlayItems.length > 0) {
     overlayEpoch++;
     liveOverlayItems = [];
     if (overlayWin && !overlayWin.isDestroyed()) {
-      overlayWin.webContents.send('exilelens:instant-hide');
+      overlayWin.webContents.send('exilelens:instant-hide', 'stash');
     }
     broadcastState({ includeOverlay: true, includeScanner: true });
   }
   return { stashOpen, overlayEpoch };
 });
 
-ipcMain.on('exilelens:instant-hide-overlay', () => {
-  overlayEpoch++;
-  overlayCaptureMuted = true;
-  liveOverlayItems = [];
+ipcMain.handle('exilelens:report-ritual-visibility', (_evt, isOpen, opts) => {
+  const next = Boolean(isOpen);
+  const restoreCached = Boolean(opts && opts.restoreCached);
+  if (ritualOpen !== next) {
+    ritualOpen = next;
+    if (!next) {
+      ritualOverlayEpoch++;
+      liveRitualItems = [];
+      ritualCaptureMuted = false;
+      if (overlayWin && !overlayWin.isDestroyed()) {
+        overlayWin.webContents.send('exilelens:instant-hide', 'ritual');
+      }
+    } else {
+      ritualCaptureMuted = false;
+      liveRitualItems =
+        restoreCached && Array.isArray(lastVerifiedRitualItems) && lastVerifiedRitualItems.length > 0
+          ? lastVerifiedRitualItems
+          : [];
+      if (liveRitualItems.length === 0 && overlayWin && !overlayWin.isDestroyed()) {
+        overlayWin.webContents.send('exilelens:instant-hide', 'ritual');
+      }
+    }
+    syncOverlayWindowVisibility();
+    broadcastState({ includeOverlay: true, includeScanner: true });
+  } else if (
+    next &&
+    restoreCached &&
+    (ritualCaptureMuted || liveRitualItems.length === 0) &&
+    Array.isArray(lastVerifiedRitualItems) &&
+    lastVerifiedRitualItems.length > 0
+  ) {
+    ritualCaptureMuted = false;
+    liveRitualItems = lastVerifiedRitualItems;
+    syncOverlayWindowVisibility();
+    broadcastState({ includeOverlay: true, includeScanner: true });
+  } else if (!next && liveRitualItems.length > 0) {
+    ritualOverlayEpoch++;
+    liveRitualItems = [];
+    if (overlayWin && !overlayWin.isDestroyed()) {
+      overlayWin.webContents.send('exilelens:instant-hide', 'ritual');
+    }
+    broadcastState({ includeOverlay: true, includeScanner: true });
+  }
+  return { ritualOpen, ritualOverlayEpoch };
+});
+
+ipcMain.on('exilelens:instant-hide-overlay', (_evt, zone) => {
+  const target = zone === 'ritual' ? 'ritual' : zone === 'all' ? 'all' : 'stash';
+  if (target === 'ritual' || target === 'all') {
+    ritualOverlayEpoch++;
+    ritualCaptureMuted = true;
+    liveRitualItems = [];
+  }
+  if (target === 'stash' || target === 'all') {
+    overlayEpoch++;
+    overlayCaptureMuted = true;
+    liveOverlayItems = [];
+  }
   if (overlayWin && !overlayWin.isDestroyed()) {
-    overlayWin.webContents.send('exilelens:instant-hide');
+    overlayWin.webContents.send('exilelens:instant-hide', target);
   }
 });
 
-ipcMain.handle('exilelens:set-overlay-capture-mute', (_evt, muted) => {
+ipcMain.handle('exilelens:set-overlay-capture-mute', (_evt, muted, zone) => {
   const next = Boolean(muted);
+  const target = zone === 'ritual' ? 'ritual' : 'stash';
+  if (target === 'ritual') {
+    if (ritualCaptureMuted !== next) {
+      ritualCaptureMuted = next;
+      if (overlayWin && !overlayWin.isDestroyed()) {
+        if (next) {
+          overlayWin.webContents.send('exilelens:instant-hide', 'ritual');
+        } else {
+          overlayWin.webContents.send('exilelens:state', buildStatePayload());
+        }
+      }
+    }
+    return ritualCaptureMuted;
+  }
   if (overlayCaptureMuted !== next) {
     overlayCaptureMuted = next;
     if (overlayWin && !overlayWin.isDestroyed()) {
       if (next) {
-        overlayWin.webContents.send('exilelens:instant-hide');
+        overlayWin.webContents.send('exilelens:instant-hide', 'stash');
       } else {
         overlayWin.webContents.send('exilelens:state', buildStatePayload());
       }
@@ -1432,8 +1573,8 @@ ipcMain.handle('exilelens:set-overlay-capture-mute', (_evt, muted) => {
   return overlayCaptureMuted;
 });
 
-ipcMain.handle('exilelens:open-roi-selector', (_evt, displayId) => {
-  openRoiSelectorWindow(displayId);
+ipcMain.handle('exilelens:open-roi-selector', (_evt, displayId, target) => {
+  openRoiSelectorWindow(displayId, target);
   return true;
 });
 
@@ -1453,20 +1594,40 @@ ipcMain.handle('exilelens:set-display', (_evt, displayId) => {
     width: Math.round(nw * disp.bounds.width),
     height: Math.round(nh * disp.bounds.height),
   };
+  if (config.ritualRoi) {
+    const rnx = Number.isFinite(config.ritualRoi.nx) ? config.ritualRoi.nx : 0.05;
+    const rny = Number.isFinite(config.ritualRoi.ny) ? config.ritualRoi.ny : 0.15;
+    const rnw = Number.isFinite(config.ritualRoi.nw) ? config.ritualRoi.nw : 0.25;
+    const rnh = Number.isFinite(config.ritualRoi.nh) ? config.ritualRoi.nh : 0.55;
+    config.ritualRoi = {
+      ...config.ritualRoi,
+      displayId: disp.id,
+      displayWidth: disp.bounds.width,
+      displayHeight: disp.bounds.height,
+      x: Math.round(rnx * disp.bounds.width),
+      y: Math.round(rny * disp.bounds.height),
+      width: Math.round(rnw * disp.bounds.width),
+      height: Math.round(rnh * disp.bounds.height),
+    };
+  }
   overlayEpoch++;
+  ritualOverlayEpoch++;
   liveOverlayItems = [];
   lastVerifiedLiveItems = [];
+  liveRitualItems = [];
+  lastVerifiedRitualItems = [];
   writeJsonSafe(paths.config, config);
   syncOverlayWindowBounds();
   syncSummaryWindowBounds();
   if (scannerWin && !scannerWin.isDestroyed()) {
-    scannerWin.webContents.send('exilelens:reset-watcher');
+    scannerWin.webContents.send('exilelens:reset-watcher', 'all');
   }
   broadcastState({ includeOverlay: true, includeScanner: true });
   return config.roi;
 });
 
 ipcMain.handle('exilelens:save-roi', (_evt, rect) => {
+  const target = (rect?.target || roiSelectorTarget) === 'ritual' ? 'ritual' : 'stash';
   if (rect && rect.width >= 60 && rect.height >= 60) {
     const disp = resolveTargetDisplay(roiTargetDisplayId ?? config?.roi?.displayId);
     const vw = Math.max(1, Number(rect.viewportWidth) || disp.bounds.width);
@@ -1476,7 +1637,7 @@ ipcMain.handle('exilelens:save-roi', (_evt, rect) => {
     const nw = Number.isFinite(rect.nw) ? rect.nw : rect.width / vw;
     const nh = Number.isFinite(rect.nh) ? rect.nh : rect.height / vh;
 
-    config.roi = {
+    const normalizedBox = {
       x: Math.round(rect.x),
       y: Math.round(rect.y),
       width: Math.round(rect.width),
@@ -1489,18 +1650,73 @@ ipcMain.handle('exilelens:save-roi', (_evt, rect) => {
       displayWidth: disp.bounds.width,
       displayHeight: disp.bounds.height,
     };
-    overlayEpoch++;
-    liveOverlayItems = [];
-    lastVerifiedLiveItems = [];
-    writeJsonSafe(paths.config, config);
-    syncOverlayWindowBounds();
-    if (scannerWin && !scannerWin.isDestroyed()) {
-      scannerWin.webContents.send('exilelens:reset-watcher');
+
+    if (target === 'ritual') {
+      config.ritualRoi = normalizedBox;
+      config.ritualEnabled = true;
+      ritualOverlayEpoch++;
+      ritualOpen = false;
+      liveRitualItems = [];
+      lastVerifiedRitualItems = [];
+      lastScanStatus = `Ritual-Bereich (2. ROI) gespeichert: ${normalizedBox.width} × ${normalizedBox.height} px.`;
+      writeJsonSafe(paths.config, config);
+      syncOverlayWindowBounds();
+      if (scannerWin && !scannerWin.isDestroyed()) {
+        scannerWin.webContents.send('exilelens:reset-watcher', 'ritual');
+      }
+      broadcastState({ includeOverlay: true, includeScanner: true });
+    } else {
+      config.roi = normalizedBox;
+      overlayEpoch++;
+      liveOverlayItems = [];
+      lastVerifiedLiveItems = [];
+      writeJsonSafe(paths.config, config);
+      syncOverlayWindowBounds();
+      if (scannerWin && !scannerWin.isDestroyed()) {
+        scannerWin.webContents.send('exilelens:reset-watcher', 'stash');
+      }
+      broadcastState({ includeOverlay: true, includeScanner: true });
     }
-    broadcastState({ includeOverlay: true, includeScanner: true });
   }
   if (roiWin && !roiWin.isDestroyed()) roiWin.close();
-  return config.roi;
+  return target === 'ritual' ? config.ritualRoi : config.roi;
+});
+
+ipcMain.handle('exilelens:clear-ritual-roi', () => {
+  config.ritualRoi = null;
+  ritualOverlayEpoch++;
+  ritualOpen = false;
+  ritualCaptureMuted = false;
+  liveRitualItems = [];
+  lastVerifiedRitualItems = [];
+  lastScanStatus = 'Ritual-Bereich (2. ROI) entfernt.';
+  writeJsonSafe(paths.config, config);
+  if (overlayWin && !overlayWin.isDestroyed()) {
+    overlayWin.webContents.send('exilelens:instant-hide', 'ritual');
+  }
+  if (scannerWin && !scannerWin.isDestroyed()) {
+    scannerWin.webContents.send('exilelens:reset-watcher', 'ritual');
+  }
+  syncOverlayWindowVisibility();
+  broadcastState({ includeOverlay: true, includeScanner: true });
+  return true;
+});
+
+ipcMain.handle('exilelens:toggle-ritual-enabled', (_evt, enabled) => {
+  config.ritualEnabled = Boolean(enabled);
+  if (!config.ritualEnabled) {
+    ritualOverlayEpoch++;
+    ritualOpen = false;
+    ritualCaptureMuted = false;
+    liveRitualItems = [];
+    if (overlayWin && !overlayWin.isDestroyed()) {
+      overlayWin.webContents.send('exilelens:instant-hide', 'ritual');
+    }
+  }
+  writeJsonSafe(paths.config, config);
+  syncOverlayWindowVisibility();
+  broadcastState({ includeOverlay: true, includeScanner: true });
+  return config.ritualEnabled;
 });
 
 ipcMain.handle('exilelens:cancel-roi', () => {
@@ -1561,6 +1777,9 @@ ipcMain.handle('exilelens:refresh-prices', async () => {
 });
 
 ipcMain.handle('exilelens:trigger-scan', () => triggerManualLiveScan({ forceShowOverlay: true }));
+ipcMain.handle('exilelens:trigger-ritual-scan', () =>
+  triggerManualRitualScan({ forceShowOverlay: true })
+);
 
 ipcMain.handle('exilelens:scan-screenshot-file', async () => {
   if (isScanning || !scannerWin || scannerWin.isDestroyed()) return false;
@@ -1704,7 +1923,7 @@ ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
   if (isStaleEpoch || isClosedAbort) {
     liveOverlayItems = [];
     if (overlayWin && !overlayWin.isDestroyed()) {
-      overlayWin.webContents.send('exilelens:instant-hide');
+      overlayWin.webContents.send('exilelens:instant-hide', 'stash');
     }
     broadcastState({ includeOverlay: true, includeScanner: false });
     return false;
@@ -1824,6 +2043,76 @@ ipcMain.handle('exilelens:commit-local-scan', (_evt, result) => {
   const subSuffix = subTabKey !== 'Standard' ? ` · ${subTabKey}` : '';
   lastError = null;
   lastScanStatus = `${tab.label}${subSuffix}: ${items.length} Items (${subDivTotal.toFixed(2).replace('.', ',')} div) in ${sec} s · gespeichert`;
+  broadcastState({ includeOverlay: true, includeScanner: false });
+  return true;
+});
+
+// Commit 2nd ROI (PoE2 Ritual Altar) scan strictly to the live Ritual overlay layer —
+// NEVER mutates tabsCache, activeTabId, or Top 15 Stash Summary!
+ipcMain.handle('exilelens:commit-ritual-scan', (_evt, result) => {
+  isScanning = false;
+  ritualCaptureMuted = false;
+  clearScanWatchdog();
+
+  const isStaleEpoch =
+    Number.isInteger(result?.ritualScanEpoch) && result.ritualScanEpoch !== ritualOverlayEpoch;
+  const isClosedAbort = !result?.forceShowOverlay && !ritualOpen;
+  if (isStaleEpoch || isClosedAbort) {
+    liveRitualItems = [];
+    if (overlayWin && !overlayWin.isDestroyed()) {
+      overlayWin.webContents.send('exilelens:instant-hide', 'ritual');
+    }
+    broadcastState({ includeOverlay: true, includeScanner: false });
+    return false;
+  }
+
+  if (result && typeof result === 'object') {
+    const previewUrl =
+      typeof result.capturePreviewDataUrl === 'string' &&
+      result.capturePreviewDataUrl.startsWith('data:image/')
+        ? result.capturePreviewDataUrl
+        : lastScanDiagnostics?.capturePreviewDataUrl || null;
+    lastScanDiagnostics = {
+      capturePreviewDataUrl: previewUrl,
+      captureWidth: Number(result.captureWidth) || 0,
+      captureHeight: Number(result.captureHeight) || 0,
+      detectedSlotsCount: Number(result.detectedSlotsCount) || 0,
+      matchedItemsCount: Array.isArray(result.items) ? result.items.length : 0,
+      detectionPass: String(result.detectionPass || 'none'),
+      templatesLoadedCount: Number(result.templatesLoadedCount) || 0,
+      watchMode: String(result.watchMode || 'ritual'),
+      tabId: 'ritual-window',
+      subTabKey: 'Ritual-Angebote',
+      scannedAt: new Date().toLocaleTimeString('de-DE'),
+    };
+  }
+
+  if (!result || !result.ok) {
+    lastError = result?.error || 'Ritual-Erkennung fehlgeschlagen.';
+    lastScanStatus = lastError;
+    broadcastState({ includeOverlay: true, includeScanner: false });
+    return false;
+  }
+
+  const items = Array.isArray(result.items) ? result.items : [];
+  liveRitualItems = items;
+  if (items.length > 0) {
+    lastVerifiedRitualItems = items;
+  }
+  if (result.forceShowOverlay) {
+    ritualOpen = items.length > 0;
+    syncOverlayWindowVisibility();
+  }
+
+  const divRate = Math.max(1, Number(priceCache?.divineToChaos) || 1);
+  const totalDiv =
+    items.reduce((sum, it) => sum + (Number(it.totalChaosValue) || 0), 0) / divRate;
+  const sec = ((result.durationMs || 0) / 1000).toFixed(1).replace('.', ',');
+  lastError = null;
+  lastScanStatus =
+    items.length > 0
+      ? `Ritual-Fenster: ${items.length} Items (${totalDiv.toFixed(2).replace('.', ',')} div) in ${sec} s`
+      : 'Ritual-Fenster: Keine bewerteten Items im 2. Bereich erkannt.';
   broadcastState({ includeOverlay: true, includeScanner: false });
   return true;
 });
