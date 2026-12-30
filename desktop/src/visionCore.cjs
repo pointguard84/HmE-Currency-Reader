@@ -167,19 +167,22 @@
   }
 
   /**
-   * Detects PoE2 Ritual Altar deferred-item dark amber/gold slot background.
+   * Detects PoE2 Ritual Altar deferred-item saturated amber/gold slot background
+   * while strictly rejecting warm dark-brown PoE2 stone/wood UI menu panels.
    */
   function isRitualDeferredSlotBg(r, g, b) {
     return (
-      r >= 24 &&
-      r <= 148 &&
-      g >= 16 &&
-      g <= 112 &&
-      b <= 46 &&
-      r >= b + 14 &&
-      g >= b + 8 &&
+      r >= 54 &&
+      r <= 165 &&
+      g >= 34 &&
+      g <= 128 &&
+      b <= 42 &&
+      r >= b + 34 &&
+      g >= b + 18 &&
+      r >= b * 2.1 &&
+      g >= b * 1.55 &&
       r >= g &&
-      r <= g * 1.95
+      r <= g * 1.85
     );
   }
 
@@ -213,12 +216,16 @@
   }
 
   /**
-   * Verifies that a detected indigo component actually outlines a real PoE2 occupied slot
-   * (solid indigo-navy interior along its outer perimeter / corners) rather than a thin
-   * glowing blue ghost silhouette inside an empty black slot or decorative border runes.
+   * Verifies that a detected tinted component outlines a genuine flat-filled rectangular PoE2
+   * Stash or Ritual slot (solid tint along outer perimeter & corners, low RGB perimeter variance),
+   * rejecting circular red Support Gem icons, textured blue Skill Icons, and ghost silhouettes.
    */
-  function hasOccupiedSlotPerimeter(mask, width, height, box) {
-    if (box.w < 14 || box.h < 14) return false;
+  function hasFlatSlotPerimeter(mask, rgba, width, height, box, opts = {}) {
+    if (!mask || !box || box.w < 14 || box.h < 14) return false;
+    const minPerimRatio = Number.isFinite(opts.minPerimRatio) ? opts.minPerimRatio : 0.24;
+    const minCorners = Number.isFinite(opts.minCorners) ? opts.minCorners : 2;
+    const maxStd = Number.isFinite(opts.maxStd) ? opts.maxStd : 26;
+
     const x0 = Math.max(0, box.x + 1);
     const x1 = Math.min(width - 1, box.x + box.w - 2);
     const y0 = Math.max(0, box.y + 1);
@@ -226,23 +233,51 @@
     if (x1 <= x0 + 4 || y1 <= y0 + 4) return false;
 
     let perimTotal = 0;
-    let perimIndigo = 0;
+    let perimTint = 0;
+    let rSum = 0, gSum = 0, bSum = 0;
+    let rSq = 0, gSq = 0, bSq = 0;
+    let rgbCount = 0;
+
+    const samplePerimIdx = (idxA, idxB) => {
+      const hitIdx = mask[idxA] ? idxA : mask[idxB] ? idxB : -1;
+      if (hitIdx >= 0) {
+        perimTint++;
+        if (rgba) {
+          const k = hitIdx * 4;
+          const r = rgba[k], g = rgba[k + 1], b = rgba[k + 2];
+          rSum += r; gSum += g; bSum += b;
+          rSq += r * r; gSq += g * g; bSq += b * b;
+          rgbCount++;
+        }
+      }
+    };
+
     for (let x = x0; x <= x1; x++) {
       perimTotal += 2;
-      if (mask[y0 * width + x] || mask[Math.min(height - 1, y0 + 1) * width + x]) perimIndigo++;
-      if (mask[y1 * width + x] || mask[Math.max(0, y1 - 1) * width + x]) perimIndigo++;
+      samplePerimIdx(y0 * width + x, Math.min(height - 1, y0 + 1) * width + x);
+      samplePerimIdx(y1 * width + x, Math.max(0, y1 - 1) * width + x);
     }
     for (let y = y0 + 1; y < y1; y++) {
       perimTotal += 2;
       const row = y * width;
-      if (mask[row + x0] || mask[row + Math.min(width - 1, x0 + 1)]) perimIndigo++;
-      if (mask[row + x1] || mask[row + Math.max(0, x1 - 1)]) perimIndigo++;
+      samplePerimIdx(row + x0, row + Math.min(width - 1, x0 + 1));
+      samplePerimIdx(row + x1, row + Math.max(0, x1 - 1));
     }
-    const perimRatio = perimIndigo / Math.max(1, perimTotal);
-    if (perimRatio < 0.24) return false;
+    const perimRatio = perimTint / Math.max(1, perimTotal);
+    if (perimRatio < minPerimRatio) return false;
 
-    // Check 4 corner 5x5 patches: real occupied slots have indigo fill in at least 2 corners
-    // (top-left digits or bottom-right Roman II/III can cover at most 1-2 corners)
+    if (rgba && rgbCount >= 16) {
+      const mr = rSum / rgbCount;
+      const mg = gSum / rgbCount;
+      const mb = bSum / rgbCount;
+      const stdR = Math.sqrt(Math.max(0, rSq / rgbCount - mr * mr));
+      const stdG = Math.sqrt(Math.max(0, gSq / rgbCount - mg * mg));
+      const stdB = Math.sqrt(Math.max(0, bSq / rgbCount - mb * mb));
+      if (Math.max(stdR, stdG, stdB) > maxStd) return false;
+    }
+
+    // Check 4 corner patches: real rectangular PoE2 slots have solid tint fill in >= 2 (Stash) or >= 3 (Ritual) corners
+    // (circular Support Gem icons have 0-1 solid corners; top-left stack digits cover at most 1 corner)
     const cSz = Math.max(3, Math.min(6, Math.floor(Math.min(box.w, box.h) * 0.14)));
     const corners = [
       [x0, y0],
@@ -263,7 +298,15 @@
       }
       if (hits >= 2) solidCorners++;
     }
-    return solidCorners >= 2;
+    return solidCorners >= minCorners;
+  }
+
+  function hasOccupiedSlotPerimeter(mask, width, height, box, rgba = null) {
+    return hasFlatSlotPerimeter(mask, rgba, width, height, box, {
+      minPerimRatio: 0.24,
+      minCorners: 2,
+      maxStd: 24,
+    });
   }
 
   /**
@@ -674,7 +717,7 @@
     const candidates = [];
     for (const box of rawBoxes) {
       if (box.w < minSlotPx || box.h < minSlotPx || box.area < minArea) continue;
-      if (!hasOccupiedSlotPerimeter(mask, width, height, box)) continue;
+      if (!hasOccupiedSlotPerimeter(mask, width, height, box, rgba)) continue;
       const ar = box.w / Math.max(1, box.h);
 
       // Reject giant central crafting/weapon slots (2x3 or 2x4 equipment slots in Currency / Essence tabs)
@@ -753,7 +796,7 @@
       // Multi-cell contiguous grid block (Normal 12x12, Quad 24x24, tightly adjacent Essence/Stash cells)
       const subCells = subdivideGridBlock(box, unitSlotPx, 576);
       for (const sub of subCells) {
-        if (hasOccupiedSlotPerimeter(mask, width, height, sub) && hasBrightArtInRgba(rgba, width, height, sub)) {
+        if (hasOccupiedSlotPerimeter(mask, width, height, sub, rgba) && hasBrightArtInRgba(rgba, width, height, sub)) {
           candidates.push({
             ...sub,
             isSmallQuad: preliminaryQuad || sub.w < 38,
@@ -1159,30 +1202,34 @@
     const wu = w / Math.max(1, unitPx);
     const hu = h / Math.max(1, unitPx);
 
-    // 2x1 Wide Belt (Headhunter, Mageblood, etc.)
-    if (ar >= 1.50 && ar <= 2.68 && wu >= 1.42 && wu <= 2.80 && hu >= 0.62 && hu <= 1.48) {
-      return { shape: 'wide', isLarge2x2: false };
+    // 2x1 Wide Belt (Headhunter, Mageblood, etc.) or 3x1/4x1 Wide Relic
+    if (ar >= 1.50 && ar <= 4.40 && wu >= 1.42 && wu <= 4.50 && hu >= 0.62 && hu <= 1.48) {
+      return { shape: 'wide', isLarge2x2: false, wu, hu };
     }
     // 1x1 Square (Omen, Currency, Ring, Amulet, Jewel, Fragment) OR 2x2 Square (Helmet, Gloves, Boots, Shield)
     if (ar >= 0.72 && ar <= 1.38 && wu >= 0.62 && wu <= 2.70 && hu >= 0.62 && hu <= 2.70) {
       const isLarge2x2 = wu >= 1.48 && hu >= 1.48;
-      return { shape: 'square', isLarge2x2 };
+      return { shape: 'square', isLarge2x2, wu, hu };
     }
     // 2x4 Two-Handed Weapon (Bow, Staff, Greatclub, Greatsword, Crossbow)
     if (ar >= 0.36 && ar <= 0.64 && wu >= 1.42 && wu <= 2.70 && hu >= 3.15 && hu <= 4.80) {
-      return { shape: 'tall2x4', isLarge2x2: false };
+      return { shape: 'tall2x4', isLarge2x2: false, wu, hu };
     }
     // 2x3 Body Armour / Medium Shield / Weapon
     if (ar >= 0.52 && ar <= 0.82 && wu >= 1.42 && wu <= 2.70 && hu >= 2.30 && hu < 3.48) {
-      return { shape: 'tall2x3', isLarge2x2: false };
+      return { shape: 'tall2x3', isLarge2x2: false, wu, hu };
     }
-    // 1x3 or 1x4 Narrow Weapon (Wand, Sceptre, Dagger, Quiver)
-    if (ar >= 0.18 && ar <= 0.46 && wu >= 0.62 && wu <= 1.48 && hu >= 2.35 && hu <= 4.80) {
-      return { shape: 'tallNarrow', isLarge2x2: false };
+    // 1x4 Narrow Long Weapon (Spear, Tall Wand, Quiver)
+    if (ar >= 0.16 && ar <= 0.36 && wu >= 0.62 && wu <= 1.48 && hu >= 3.40 && hu <= 4.85) {
+      return { shape: 'tall1x4', isLarge2x2: false, wu, hu };
+    }
+    // 1x3 Narrow Weapon (Wand, Sceptre, Dagger, Quiver)
+    if (ar >= 0.22 && ar <= 0.46 && wu >= 0.62 && wu <= 1.48 && hu >= 2.35 && hu < 3.55) {
+      return { shape: 'tallNarrow', isLarge2x2: false, wu, hu };
     }
     // 1x2 Tall Flask / 1x2 Weapon
     if (ar >= 0.38 && ar <= 0.68 && wu >= 0.62 && wu <= 1.48 && hu >= 1.46 && hu <= 2.58) {
-      return { shape: 'tall', isLarge2x2: false };
+      return { shape: 'tall', isLarge2x2: false, wu, hu };
     }
     return null;
   }
@@ -1331,6 +1378,8 @@
 
   /**
    * Finalizes raw components of one tint using the shared cross-tint `unitSlotPx`.
+   * Enforces flat rectangular slot perimeter + >= 3 corners so circular red Support Gem icons
+   * and textured UI cards NEVER pass as Ritual slots.
    */
   function finalizeRitualTintBoxes(rgba, width, height, components, rawMask, slotTint, estUnit) {
     if (!components || components.length === 0) return [];
@@ -1343,6 +1392,15 @@
       const parts = splitRitualBoxByDarkSeams(rgba, width, height, b, estUnit, rawMask, 0);
       for (const p of parts) {
         if (p.w < minDim || p.h < minDim) continue;
+        if (
+          !hasFlatSlotPerimeter(rawMask, rgba, width, height, p, {
+            minPerimRatio: 0.28,
+            minCorners: 3,
+            maxStd: 22,
+          })
+        ) {
+          continue;
+        }
         const cls = classifyRitualSlotShape(p.w, p.h, estUnit);
         if (!cls) continue;
         if (!hasBrightArtInRgba(rgba, width, height, p)) continue;
@@ -1353,6 +1411,8 @@
           h: p.h,
           shape: cls.shape,
           isLarge2x2: cls.isLarge2x2,
+          wu: cls.wu,
+          hu: cls.hu,
           isSmallQuad: false,
           slotTint,
         });
@@ -1412,25 +1472,60 @@
     const crimsonRaw = extractRawRitualComponents(workRgba, width, height, isRitualCrimsonSlotBg, 'crimson');
     const amberRaw = extractRawRitualComponents(workRgba, width, height, isRitualDeferredSlotBg, 'amber');
 
-    // 2) Estimate ONE unified 1x1 unitSlotPx across ALL tints combined (prevents crimson-only
-    //    multi-cell Uniques from getting mis-measured when all 1x1 items are indigo!)
+    // 2) Estimate ONE unified 1x1 unitSlotPx across ALL tints combined, strictly immune to
+    //    2x2 Unique armor/shield clusters doubling `estUnit`!
     const minDim = Math.max(18, Math.floor(Math.min(width, height) * 0.045));
-    const maxSingle = Math.min(135, width * 0.20);
-    const allRawComps = [...indigoRaw.components, ...crimsonRaw.components, ...amberRaw.components];
-    const sqSides = [];
-    for (const c of allRawComps) {
-      const ar = c.w / Math.max(1, c.h);
-      if (ar >= 0.78 && ar <= 1.28 && c.w >= minDim && c.w <= maxSingle) {
-        sqSides.push((c.w + c.h) / 2);
+    const maxSingle = Math.min(115, width * 0.145);
+    const allTintPacks = [indigoRaw, crimsonRaw, amberRaw];
+    const unitCandidates = [];
+    const largeSquareSides = [];
+
+    for (const pack of allTintPacks) {
+      for (const c of pack.components) {
+        if (c.w < minDim || c.h < minDim) continue;
+        if (
+          !hasFlatSlotPerimeter(pack.rawMask, workRgba, width, height, c, {
+            minPerimRatio: 0.24,
+            minCorners: 2,
+            maxStd: 24,
+          })
+        ) {
+          continue;
+        }
+        const ar = c.w / Math.max(1, c.h);
+        const avg = (c.w + c.h) / 2;
+        if (ar >= 0.78 && ar <= 1.28) {
+          if (avg <= maxSingle) unitCandidates.push(avg);
+          else if (avg <= width * 0.30) largeSquareSides.push(avg);
+        } else if (ar >= 1.55 && ar <= 2.65 && c.h <= maxSingle) {
+          // 2x1 Belt (Headhunter/Mageblood) height directly gives exact 1x1 unit!
+          unitCandidates.push(c.h);
+        } else if (ar >= 0.18 && ar <= 0.65 && c.w <= maxSingle) {
+          // 1x2 / 1x3 / 1x4 Flask/Wand/Spear width directly gives exact 1x1 unit!
+          unitCandidates.push(c.w);
+        }
       }
     }
-    sqSides.sort((a, b) => a - b);
-    const estUnit =
-      sqSides.length >= 2
-        ? sqSides[Math.floor(sqSides.length * 0.35)]
-        : sqSides.length === 1
-          ? sqSides[0]
-          : Math.max(26, Math.min(110, Math.round(width / 9.5)));
+
+    unitCandidates.sort((a, b) => a - b);
+    let estUnit;
+    if (unitCandidates.length >= 2) {
+      // If bimodal (e.g. 1x1 Omens + 2x2 Helmets), lock strictly onto the lower 1x1 cluster!
+      const smallest = unitCandidates[0];
+      const largest = unitCandidates[unitCandidates.length - 1];
+      const cluster =
+        largest >= smallest * 1.60
+          ? unitCandidates.filter((v) => v <= smallest * 1.35)
+          : unitCandidates;
+      estUnit = cluster[Math.floor(cluster.length / 2)];
+    } else if (unitCandidates.length === 1) {
+      estUnit = unitCandidates[0];
+    } else if (largeSquareSides.length > 0) {
+      largeSquareSides.sort((a, b) => a - b);
+      estUnit = Math.max(minDim, Math.round(largeSquareSides[Math.floor(largeSquareSides.length / 2)] / 2));
+    } else {
+      estUnit = Math.max(26, Math.min(105, Math.round(width / 10.2)));
+    }
 
     // 3) Merge sub-unit fragments, split touching same-tint slots across dark dividers, classify shapes
     const indigoSlots = finalizeRitualTintBoxes(
@@ -1637,6 +1732,14 @@
       occupiedRatio < 0.025 &&
       ritualSlotRatio < 0.035;
 
+    // Reject bright stone/text PoE2 menus (Gemcutting, Skills, Vendors, Atlas, Passive Tree, Settings)
+    // which have bright gray/brown card backgrounds (bright45Ratio ~0.50+, meanLum ~50+) and few dark slots,
+    // while genuine PoE2 Stash/Ritual panels stay dark (bright45Ratio ~0.05..0.32, meanLum ~8..38, darkInterior >= 0.22).
+    const isBrightStoneMenu =
+      (bright45Ratio > 0.42 || meanLum > 46) &&
+      occupiedRatio < 0.035 &&
+      darkInteriorRatio < 0.26;
+
     // Recognize Special Tabs (occupied slots or stone texture) AND empty Normal/Quad Stash grids
     // (including HDR-darkened empty grids where only subtle grid lines remain non-zero), while rejecting pure black screens.
     const hasStashTexture =
@@ -1648,11 +1751,12 @@
 
     const isOpen =
       !isHdrDarkenedGameplay &&
-      darkRatio >= 0.84 &&
-      bright100Ratio <= 0.10 &&
-      veryBrightRatio <= 0.08 &&
-      borderDarkRatio >= 0.76 &&
-      minEdgeDarkRatio >= 0.68 &&
+      !isBrightStoneMenu &&
+      darkRatio >= 0.78 &&
+      bright100Ratio <= 0.15 &&
+      veryBrightRatio <= 0.10 &&
+      borderDarkRatio >= 0.72 &&
+      minEdgeDarkRatio >= 0.62 &&
       hasStashTexture;
 
     // Tooltip-tolerant stay-open check: once a Stash window is verified open, hovering over items
@@ -1660,27 +1764,30 @@
     const isStillOpen =
       isOpen ||
       (!isHdrDarkenedGameplay &&
-        darkRatio >= 0.54 &&
-        veryBrightRatio <= 0.24 &&
-        borderDarkRatio >= 0.48 &&
+        darkRatio >= 0.52 &&
+        veryBrightRatio <= 0.26 &&
+        borderDarkRatio >= 0.46 &&
         hasStashTexture);
 
     // Ritual Altar Tribute window candidate (recognizes indigo, crimson unaffordable & amber deferred slots
-    // while strictly rejecting bright gameplay; always gated by full-res UI geometry + real poe.ninja item match!)
+    // while strictly rejecting bright gameplay AND bright stone/gem menus!).
     const isRitualCandidate =
-      isOpen ||
-      (!isHdrDarkenedGameplay &&
-        darkRatio >= 0.68 &&
-        bright100Ratio <= 0.18 &&
-        veryBrightRatio <= 0.12 &&
-        borderDarkRatio >= 0.56 &&
-        hasRitualTexture);
+      !isHdrDarkenedGameplay &&
+      !isBrightStoneMenu &&
+      bright45Ratio <= 0.42 &&
+      meanLum <= 46 &&
+      darkRatio >= 0.68 &&
+      bright100Ratio <= 0.18 &&
+      veryBrightRatio <= 0.12 &&
+      borderDarkRatio >= 0.56 &&
+      hasRitualTexture;
 
     // Fast-close stay-open check for Ritual Altar windows: tolerates item hover tooltips while
     // dropping IMMEDIATELY (< 50 ms) on tick 1 when the player closes Ritual onto maps/combat!
     const isRitualStillOpen =
       isRitualCandidate ||
       (!isHdrDarkenedGameplay &&
+        !isBrightStoneMenu &&
         darkRatio >= 0.56 &&
         veryBrightRatio <= 0.22 &&
         borderDarkRatio >= 0.50 &&
@@ -1691,6 +1798,7 @@
       isStillOpen,
       isRitualCandidate,
       isRitualStillOpen,
+      isBrightStoneMenu,
       darkRatio: Number(darkRatio.toFixed(3)),
       veryBrightRatio: Number(veryBrightRatio.toFixed(3)),
       bright45Ratio: Number(bright45Ratio.toFixed(3)),
@@ -1804,6 +1912,8 @@
         changedQuadrants: 4,
         blocksChanged: 16,
         perimeterChanged: 60,
+        topStripChanged: 48,
+        isTooltipLikely: false,
         isChanged: true,
         isTabSwitch: true,
       };
@@ -1813,6 +1923,8 @@
     let changedCells = 0;
     let unchangedCells = 0;
     let perimeterChanged = 0;
+    let topStripChanged = 0;
+    let minGx = 16, maxGx = -1, minGy = 16, maxGy = -1;
     const quadChanged = [0, 0, 0, 0];
     const blockCounts = new Uint8Array(16);
 
@@ -1829,6 +1941,11 @@
         changedCells++;
         const gx = i & 15;
         const gy = i >> 4;
+        if (gx < minGx) minGx = gx;
+        if (gx > maxGx) maxGx = gx;
+        if (gy < minGy) minGy = gy;
+        if (gy > maxGy) maxGy = gy;
+        if (gy <= 2) topStripChanged++;
         if (gx === 0 || gx === 15 || gy === 0 || gy === 15) {
           perimeterChanged++;
         }
@@ -1841,25 +1958,43 @@
 
     let changedQuadrants = 0;
     for (let q = 0; q < 4; q++) {
-      if (quadChanged[q] >= 8) changedQuadrants++;
+      if (quadChanged[q] >= 6) changedQuadrants++;
     }
     let blocksChanged = 0;
     for (let bi = 0; bi < 16; bi++) {
       if (blockCounts[bi] >= 4) blocksChanged++;
     }
 
+    const bboxW = changedCells > 0 ? maxGx - minGx + 1 : 0;
+    const bboxH = changedCells > 0 ? maxGy - minGy + 1 : 0;
     const meanDiff = diffSum / Math.max(1, cells);
     const isChanged = meanDiff >= 7.0 || changedCells >= 12;
+
+    // A PoE2 item hover tooltip is a single localized rectangle (<= 2 quadrants, never redraws sub-tab header bar)
+    const isTooltipLikely =
+      changedCells >= 6 &&
+      changedQuadrants <= 2 &&
+      blocksChanged <= 6 &&
+      perimeterChanged <= 10 &&
+      topStripChanged <= 4 &&
+      (bboxW <= 9 || bboxH <= 10);
+
+    // Broadened dark-to-dark Special Tab switch detection (e.g. Currency -> Fragments/Tablets!):
+    // Catches switching between two dark tabs even when dark black cells stay dark (`unchangedCells > 165`),
+    // while strictly staying immune to localized item hover tooltips!
     const isFullPanelSwitch =
-      changedCells >= 46 &&
+      changedCells >= 30 &&
       changedQuadrants >= 3 &&
-      blocksChanged >= 6 &&
-      unchangedCells <= 165;
+      blocksChanged >= 5;
+    const isHeaderAndBodySwitch =
+      topStripChanged >= 5 &&
+      changedCells >= 24 &&
+      changedQuadrants >= 3;
     const isBorderSwitch =
-      perimeterChanged >= 14 &&
+      perimeterChanged >= 12 &&
       changedQuadrants >= 3 &&
-      changedCells >= 34;
-    const isTabSwitch = isFullPanelSwitch || isBorderSwitch;
+      changedCells >= 26;
+    const isTabSwitch = isFullPanelSwitch || isHeaderAndBodySwitch || isBorderSwitch;
 
     return {
       meanDiff: Number(meanDiff.toFixed(2)),
@@ -1868,6 +2003,8 @@
       changedQuadrants,
       blocksChanged,
       perimeterChanged,
+      topStripChanged,
+      isTooltipLikely,
       isChanged,
       isTabSwitch,
     };
@@ -1875,11 +2012,11 @@
 
   /**
    * Checks whether the currently overlaid item slots themselves vanished or changed art
-   * (e.g. switching from a sparse Currency/Abyss/Essence tab to an empty Quad/Normal tab,
+   * (e.g. switching from Currency Tab to Fragments/Tablets Tab or an empty Quad/Normal tab,
    * or closing the stash onto a dark map/hideout).
    * Strictly samples the upper-center interior of each slot (ABOVE the bottom 25% price tag)
-   * so our own price tags NEVER trigger false hides, and checks spatial spread so a single
-   * localized hover tooltip covering 1-2 adjacent slots does NOT cause flicker.
+   * so our own price tags NEVER trigger false hides, and returns `isLocalizedCluster` so
+   * single-column hover tooltips can pause tags cleanly without triggering a destructive rescan.
    */
   function haveOverlaidSlotsChanged(
     curBuf,
@@ -1901,7 +2038,7 @@
       !Array.isArray(items) ||
       items.length === 0
     ) {
-      return { slotsChanged: false, changedCount: 0, totalChecked: 0, ratio: 0 };
+      return { slotsChanged: false, isLocalizedCluster: false, changedCount: 0, totalChecked: 0, ratio: 0 };
     }
 
     let baseW = baseWidth > 0 ? baseWidth : width;
@@ -1911,7 +2048,7 @@
         baseW = 64;
         baseH = 64;
       } else {
-        return { slotsChanged: false, changedCount: 0, totalChecked: 0, ratio: 0 };
+        return { slotsChanged: false, isLocalizedCluster: false, changedCount: 0, totalChecked: 0, ratio: 0 };
       }
     }
 
@@ -1921,6 +2058,7 @@
     let totalChecked = 0;
     let changedCount = 0;
     const changedQuads = new Set();
+    let minCx = 100, maxCx = 0, minCy = 100, maxCy = 0;
 
     for (let idx = 0; idx < items.length; idx++) {
       const it = items[idx];
@@ -1957,27 +2095,43 @@
       if (samples === 0) continue;
       totalChecked++;
       const slotMeanDiff = diffSum / samples;
-      // Threshold 28 ignores animated orb glow/YUV jitter (~4..14) while catching vanished/replaced items (~80..150)
-      if (slotMeanDiff >= 28) {
+      // Threshold 22 ignores animated orb glow/YUV jitter (~4..14) while reliably catching
+      // dark-to-dark Special Tab switches (Currency orbs -> dark Tablets / empty black cells!)
+      if (slotMeanDiff >= 22) {
         changedCount++;
         const cx = it.xPct + it.wPct * 0.5;
         const cy = it.yPct + hPct * 0.5;
+        if (cx < minCx) minCx = cx;
+        if (cx > maxCx) maxCx = cx;
+        if (cy < minCy) minCy = cy;
+        if (cy > maxCy) maxCy = cy;
         changedQuads.add((cy >= 50 ? 2 : 0) + (cx >= 50 ? 1 : 0));
       }
     }
 
     if (totalChecked === 0) {
-      return { slotsChanged: false, changedCount: 0, totalChecked: 0, ratio: 0 };
+      return { slotsChanged: false, isLocalizedCluster: false, changedCount: 0, totalChecked: 0, ratio: 0 };
     }
     const ratio = changedCount / totalChecked;
-    // If >= 65% of overlaid items vanished/changed across >= 2 quadrants (or >= 85% / all on 1-2 item tabs)
+    const xSpan = changedCount > 0 ? maxCx - minCx : 0;
+    const ySpan = changedCount > 0 ? maxCy - minCy : 0;
+    const isLocalizedCluster =
+      changedCount > 0 &&
+      (changedQuads.size <= 1 || (xSpan <= 36 && ySpan <= 55 && ratio < 0.72));
+
+    // Catch dark-to-dark tab switches (Currency -> Tablets where >= 42% or >= 5 slots across >= 2 quadrants changed!)
     const slotsChanged =
       totalChecked <= 2
         ? changedCount === totalChecked
-        : ratio >= 0.65 && (changedQuads.size >= 2 || ratio >= 0.85);
+        : totalChecked === 3
+          ? changedCount === 3 || (changedCount >= 2 && changedQuads.size >= 2)
+          : (ratio >= 0.42 && changedQuads.size >= 2) ||
+            (changedCount >= 5 && changedQuads.size >= 2 && !isLocalizedCluster) ||
+            ratio >= 0.78;
 
     return {
       slotsChanged,
+      isLocalizedCluster,
       changedCount,
       totalChecked,
       changedQuads: changedQuads.size,
@@ -2386,6 +2540,23 @@
     const emptySpecialSlots = detectEmptySpecialTabSlotsFromRgba(workRgba, width, height);
 
     if (strictSlotsCount >= 2 || (strictSlotsCount === 1 && (emptyGridKind !== null || emptySpecialSlots >= 3))) {
+      // Reject non-stash UI sidebars (e.g. Gemcutting / Skills menu showing 2-6 blue square skill icons
+      // stacked in one narrow vertical column on a bright stone panel with no empty stash slots).
+      if (strictSlotsCount <= 6 && emptyGridKind === null && emptySpecialSlots < 3 && frameCheck.darkInteriorRatio < 0.28) {
+        const cxs = det.slots.map((s) => s.x + s.w / 2);
+        const spanX = Math.max(...cxs) - Math.min(...cxs);
+        if (spanX < width * 0.12) {
+          return {
+            isRealStash: false,
+            reason: 'non-stash-sidebar-menu',
+            slotsCount: strictSlotsCount,
+            emptyGridKind: null,
+            emptySpecialSlots,
+            uiGeo,
+            needsItemMatchConfirm: false,
+          };
+        }
+      }
       return {
         isRealStash: true,
         reason: 'occupied-slots',
@@ -2469,7 +2640,7 @@
     }
     const frameCheck = detectStashOpenFromThumbnail(thumb, tw, th, { x: 0, y: 0, w: 1, h: 1 }, 'rgba');
     const framePassed = allowTooltipTolerance ? frameCheck.isRitualStillOpen : frameCheck.isRitualCandidate;
-    if (!framePassed) {
+    if (!framePassed || (!allowTooltipTolerance && (frameCheck.bright45Ratio > 0.42 || frameCheck.meanLum > 46))) {
       return {
         isRealRitual: false,
         reason: 'not-dark-ritual-frame',
@@ -3373,6 +3544,7 @@
     'UniqueJewels',
     'UniqueTablets',
     'PrecursorTablets',
+    'UniqueSanctumRelics',
     'UniqueAccessories',
     'UniqueArmours',
     'UniqueWeapons',
@@ -3485,12 +3657,12 @@
             : 0.85;
     const requireHueCheck = sSat >= 24 && tSat >= 24;
     // Under PoE2's red unaffordable Ritual tint, blue/cyan/silver icons can hue-flip completely
-    // toward red (chromaDist ~0.8..1.1); trust structural + 2D edge-gradient agreement when contours match.
+    // toward red (chromaDist ~0.7..1.0); trust structural + 2D edge-gradient agreement ONLY when contours match strongly.
     const tintedStructuralBypass =
       isTintedRitualSlot &&
-      chromaDist <= 1.25 &&
-      (Number(opts.rawScore) || 0) >= 0.52 &&
-      (Number(opts.gradScore) || 0) >= 0.30;
+      chromaDist <= 1.12 &&
+      (Number(opts.rawScore) || 0) >= 0.55 &&
+      (Number(opts.gradScore) || 0) >= 0.33;
 
     const compatible =
       tintedStructuralBypass ||
@@ -3575,31 +3747,31 @@
     }
 
     if (isRitual) {
-      const tintSlack = isTintedRitualSlot ? 0.045 : 0;
+      const tintSlack = isTintedRitualSlot ? 0.032 : 0;
       if (isMultiCellUnique) {
-        if (fgScore < 0.40 - tintSlack || fullScore < 0.40 - tintSlack || gradScore < 0.22) {
+        if (fgScore < 0.44 - tintSlack || fullScore < 0.43 - tintSlack || gradScore < 0.27) {
           return { accepted: false, reason: 'low-ritual-unique-component' };
         }
         const ok =
-          rawScore >= 0.53 - tintSlack ||
-          (rawScore >= 0.46 - tintSlack && (rawMargin >= 0.035 || sameCategoryRunnerUp) && gradScore >= 0.26);
+          rawScore >= 0.55 - tintSlack ||
+          (rawScore >= 0.49 - tintSlack && (rawMargin >= 0.04 || sameCategoryRunnerUp) && gradScore >= 0.31);
         return { accepted: ok, reason: ok ? 'ok-ritual-unique' : 'low-ritual-unique-score' };
       }
       if (isRitualOmen) {
-        if (fgScore < 0.40 - tintSlack || fullScore < 0.40 - tintSlack || gradScore < 0.22) {
+        if (fgScore < 0.44 - tintSlack || fullScore < 0.43 - tintSlack || gradScore < 0.27) {
           return { accepted: false, reason: 'low-ritual-omen-component' };
         }
         const ok =
-          rawScore >= 0.53 - tintSlack ||
-          (rawScore >= 0.46 - tintSlack && (rawMargin >= 0.03 || sameCategoryRunnerUp) && gradScore >= 0.26);
+          rawScore >= 0.55 - tintSlack ||
+          (rawScore >= 0.49 - tintSlack && (rawMargin >= 0.035 || sameCategoryRunnerUp) && gradScore >= 0.31);
         return { accepted: ok, reason: ok ? 'ok-ritual-omen' : 'low-ritual-omen-score' };
       }
-      if (fgScore < 0.43 - tintSlack || fullScore < 0.43 - tintSlack || gradScore < 0.26) {
+      if (fgScore < 0.46 - tintSlack || fullScore < 0.45 - tintSlack || gradScore < 0.30) {
         return { accepted: false, reason: 'low-ritual-component' };
       }
       const ok =
-        rawScore >= 0.56 - tintSlack ||
-        (rawScore >= 0.49 - tintSlack && (rawMargin >= 0.035 || sameCategoryRunnerUp) && gradScore >= 0.29);
+        rawScore >= 0.57 - tintSlack ||
+        (rawScore >= 0.52 - tintSlack && (rawMargin >= 0.04 || sameCategoryRunnerUp) && gradScore >= 0.32);
       return { accepted: ok, reason: ok ? 'ok-ritual-item' : 'low-ritual-score' };
     }
 
@@ -3838,6 +4010,7 @@
     isRitualLinearDarkCrimsonBg,
     isRitualDeferredSlotBg,
     applyLinearToSrgbLut,
+    hasFlatSlotPerimeter,
     hasOccupiedSlotPerimeter,
     subdivideGridBlock,
     hasInternalGridDivider,

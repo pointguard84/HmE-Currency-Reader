@@ -46,7 +46,7 @@ const {
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
-const USER_AGENT = 'ExileLens-PoE2-Desktop-Portal/2.19.0 (+https://poe.ninja/poe2)';
+const USER_AGENT = 'ExileLens-PoE2-Desktop-Portal/2.20.0 (+https://poe.ninja/poe2)';
 
 const DESKTOP_APP_ALLOWLIST = [
   'package.json',
@@ -118,9 +118,9 @@ function readDesktopVersion(): string {
   try {
     const pkgPath = path.resolve(__dirname, 'desktop', 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
-    return pkg.version || '2.19.0';
+    return pkg.version || '2.20.0';
   } catch {
-    return '2.19.0';
+    return '2.20.0';
   }
 }
 

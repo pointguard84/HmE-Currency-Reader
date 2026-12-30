@@ -59,10 +59,12 @@
       let lastPostOverlayFormat = 'rgba';
       let lastCommittedOverlayItems = [];
       let lastRejectedOpenSig = null;
+      let lastRejectedOpenAt = 0;
       let pendingOpenSig = null;
       let openConfirmTicks = 0;
       let pendingChangeSig = null;
       let stableChangeTicks = 0;
+      let tooltipHoldSinceMs = 0;
       let postPaintDelayTicks = 0;
       let closedMissCount = 0;
       let reportedStashOpen = false;
@@ -79,6 +81,7 @@
       let ritualPostOverlayFormat = 'rgba';
       let ritualCommittedItems = [];
       let ritualRejectedOpenSig = null;
+      let ritualRejectedOpenAt = 0;
       let ritualPendingOpenSig = null;
       let ritualOpenConfirmTicks = 0;
       let ritualPendingChangeSig = null;
@@ -135,6 +138,18 @@
       function getNormalizedRitualRoi(state) {
         if (!state?.config?.ritualRoi || state?.config?.ritualEnabled === false) return null;
         return normalizeRoiObject(state.config.ritualRoi, state);
+      }
+
+      function roisOverlap(a, b) {
+        if (!a || !b) return false;
+        const ix0 = Math.max(a.nx, b.nx);
+        const iy0 = Math.max(a.ny, b.ny);
+        const ix1 = Math.min(a.nx + a.nw, b.nx + b.nw);
+        const iy1 = Math.min(a.ny + a.nh, b.ny + b.nh);
+        if (ix1 <= ix0 || iy1 <= iy0) return false;
+        const inter = (ix1 - ix0) * (iy1 - iy0);
+        const minArea = Math.min(a.nw * a.nh, b.nw * b.nh);
+        return minArea > 0 && inter / minArea >= 0.25;
       }
 
       function computeSignatureRgb(buf, w, h, format = 'rgba') {
@@ -353,13 +368,19 @@
         if (watchMode === 'track-processor') {
           const ok = await ensureTrackProcessorStream();
           if (ok && latestVideoFrame) {
-            // Skip redundant pixel work if DWM has not produced a new frame yet AND nothing is pending
+            // Skip redundant pixel work ONLY if DWM has not produced a new frame yet AND no
+            // open-confirm, close-miss, tooltip-hold, change-settle, or post-paint timer is pending!
             const anyPending =
+              Boolean(pendingOpenSig) ||
               Boolean(pendingChangeSig) ||
               postPaintDelayTicks > 0 ||
+              closedMissCount > 0 ||
+              tooltipHoldSinceMs > 0 ||
               isOverlayTemporarilyHidden ||
+              Boolean(ritualPendingOpenSig) ||
               Boolean(ritualPendingChangeSig) ||
               ritualPostPaintDelayTicks > 0 ||
+              ritualClosedMissCount > 0 ||
               ritualTemporarilyHidden;
             if (frameSeq === lastProcessedSeq && !anyPending) {
               return { unchangedFrame: true };
@@ -1027,6 +1048,21 @@
           }
           return;
         }
+        // Mutual exclusion: Stash and Ritual both open on the left side of PoE2.
+        // Never allow the Ritual watcher to fire on top of an already-verified open Stash Tab!
+        const stashNorm = getNormalizedRoi(currentState);
+        if (reportedStashOpen && roisOverlap(stashNorm, ritualNorm)) {
+          ritualPendingOpenSig = null;
+          ritualOpenConfirmTicks = 0;
+          if (reportedRitualOpen) {
+            triggerInstantHide(true, 'ritual');
+            reportedRitualOpen = false;
+            ritualTemporarilyHidden = false;
+            ritualCommittedItems = [];
+            await api.reportRitualVisibility(false);
+          }
+          return;
+        }
         if (isScanning) return;
         if (!currentState.priceCache?.prices || Object.keys(currentState.priceCache.prices).length === 0) {
           return;
@@ -1065,10 +1101,15 @@
         const curSig = computeSignatureRgb(sample.buf, sample.w, sample.h, sample.format);
 
         if (!reportedRitualOpen) {
-          if (ritualRejectedOpenSig && !compareSigs(curSig, ritualRejectedOpenSig).isChanged) {
-            return;
+          if (ritualRejectedOpenSig) {
+            const rejCmp = compareSigs(curSig, ritualRejectedOpenSig);
+            const rejExpired = Date.now() - ritualRejectedOpenAt > 2500;
+            if (!rejExpired && !rejCmp.isChanged && rejCmp.meanDiff < 3.5) {
+              return;
+            }
           }
           ritualRejectedOpenSig = null;
+          ritualRejectedOpenAt = 0;
 
           // Snappy static-panel gate (~90 ms pixel-static ROI): active combat never triggers,
           // while opening Ritual or rerolling after an empty page responds immediately!
@@ -1129,11 +1170,12 @@
               : { isRealRitual: false };
           if (!ritualVer.isRealRitual) {
             ritualRejectedOpenSig = curSig;
+            ritualRejectedOpenAt = Date.now();
             return;
           }
 
-          // Combat-safe shield: ALWAYS require >= 1 real matched poe.ninja item BEFORE opening Ritual overlay!
-          // Reuses `ritualVer.detection` directly for single-pass speed!
+          // Combat-safe & menu-safe shield: require strong multi-item or high-confidence poe.ninja match
+          // BEFORE opening Ritual overlay! Reuses `ritualVer.detection` directly for single-pass speed!
           isScanning = true;
           try {
             const preResult = await vision.scanRoiImageLocally(
@@ -1144,9 +1186,15 @@
               api,
               { mode: 'ritual', preDetected: ritualVer.detection }
             );
-            const hasRealMatch = Array.isArray(preResult?.items) && preResult.items.length > 0;
+            const matchedItems = Array.isArray(preResult?.items) ? preResult.items : [];
+            const bestConf = matchedItems.reduce((mx, it) => Math.max(mx, Number(it?.confidence) || 0), 0);
+            const detectedSlots = Number(ritualVer.slotsCount) || 0;
+            const hasRealMatch =
+              matchedItems.length >= 2 ||
+              (matchedItems.length === 1 && (detectedSlots <= 3 || bestConf >= 0.74));
             if (!hasRealMatch) {
               ritualRejectedOpenSig = curSig;
+              ritualRejectedOpenAt = Date.now();
               return;
             }
             if (!isLiveFrameStillMatching(ritualNorm, openWatchSig, openWatchBuf, preResult.items, 'ritual')) {
@@ -1156,6 +1204,7 @@
             ritualPostOverlaySig = null;
             ritualPostOverlayBuf = null;
             ritualRejectedOpenSig = null;
+            ritualRejectedOpenAt = 0;
             reportedRitualOpen = true;
             ritualTemporarilyHidden = false;
             await api.reportRitualVisibility(true, { restoreCached: false });
@@ -1333,22 +1382,29 @@
         try {
           const norm = getNormalizedRoi(currentState);
           const sample = await sampleWatchRoi(norm);
-          if (!sample || sample.unchangedFrame) return;
+          if (!sample) return;
 
-          let stashHandledEarly = false;
-          const openCheck = vc.detectStashOpenFromThumbnail(
-            sample.buf,
-            sample.w,
-            sample.h,
-            { x: 0, y: 0, w: 1, h: 1 },
-            sample.format
-          );
+          let stashHandledEarly = Boolean(sample.unchangedFrame);
+          const openCheck = stashHandledEarly
+            ? null
+            : vc.detectStashOpenFromThumbnail(
+                sample.buf,
+                sample.w,
+                sample.h,
+                { x: 0, y: 0, w: 1, h: 1 },
+                sample.format
+              );
 
-          const stashDetected = reportedStashOpen ? openCheck.isStillOpen : openCheck.isOpen;
+          const stashDetected = openCheck
+            ? reportedStashOpen
+              ? openCheck.isStillOpen
+              : openCheck.isOpen
+            : reportedStashOpen;
 
-          if (!stashDetected) {
+          if (!stashHandledEarly && !stashDetected) {
             pendingOpenSig = null;
             openConfirmTicks = 0;
+            tooltipHoldSinceMs = 0;
             closedMissCount++;
             // Clear gameplay / desktop -> hide IMMEDIATELY on tick 1 (~50 ms!)
             // Dark-dimmed screens (e.g. Windows Snipping Tool) -> brief 3-tick (~150 ms) hysteresis
@@ -1375,10 +1431,16 @@
             const curSig = computeSignatureRgb(sample.buf, sample.w, sample.h, sample.format);
 
             if (!reportedStashOpen) {
-              if (lastRejectedOpenSig && !compareSigs(curSig, lastRejectedOpenSig).isChanged) {
+              const rejActive =
+                Boolean(lastRejectedOpenSig) &&
+                Date.now() - lastRejectedOpenAt <= 2500 &&
+                !compareSigs(curSig, lastRejectedOpenSig).isChanged &&
+                compareSigs(curSig, lastRejectedOpenSig).meanDiff < 3.5;
+              if (rejActive) {
                 stashHandledEarly = true;
               } else {
                 lastRejectedOpenSig = null;
+                lastRejectedOpenAt = 0;
 
                 const openCmp = pendingOpenSig ? compareSigs(curSig, pendingOpenSig) : null;
                 if (openCmp && openCmp.meanDiff <= 2.2 && openCmp.changedCells <= 3) {
@@ -1411,13 +1473,16 @@
                       lastPostOverlayW,
                       lastPostOverlayH
                     ).slotsChanged;
+                  // CRITICAL: Only fast-restore a known tab when we ACTUALLY have cached items to show!
+                  // Never fast-restore an empty 0-item state (which previously locked Stash blank!).
                   const matchesKnownTab =
+                    lastCommittedOverlayItems.length > 0 &&
                     slotsStillIntact &&
                     ((Boolean(lastWatchPreScanSig) && !compareSigs(curSig, lastWatchPreScanSig).isChanged) ||
                       (Boolean(lastPostOverlaySig) && !compareSigs(curSig, lastPostOverlaySig).isChanged));
                   if (matchesKnownTab) {
                     reportedStashOpen = true;
-                    hasVisibleOverlayTags = lastCommittedOverlayItems.length > 0;
+                    hasVisibleOverlayTags = true;
                     isOverlayTemporarilyHidden = false;
                     await api.reportStashVisibility(true, { restoreCachedTab: true });
                     postPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
@@ -1434,6 +1499,7 @@
                       const inspected = await decodeCaptureObject(cap);
                       if (!inspected.verification?.isRealStash) {
                         lastRejectedOpenSig = curSig;
+                        lastRejectedOpenAt = Date.now();
                         stashHandledEarly = true;
                       } else {
                         const canAutoScan =
@@ -1456,11 +1522,13 @@
                               Boolean(preResult?.emptyGridKind);
                             if (!hasRealMatch) {
                               lastRejectedOpenSig = curSig;
+                              lastRejectedOpenAt = Date.now();
                             } else if (isLiveFrameStillMatching(norm, openWatchSig, openWatchBuf, preResult.items)) {
                               lastWatchPreScanSig = openWatchSig;
                               lastPostOverlaySig = null;
                               lastPostOverlayBuf = null;
                               lastRejectedOpenSig = null;
+                              lastRejectedOpenAt = 0;
                               reportedStashOpen = true;
                               isOverlayTemporarilyHidden = false;
                               await api.reportStashVisibility(true, { restoreCachedTab: false });
@@ -1525,6 +1593,7 @@
                   if (!lastWatchPreScanSig) lastWatchPreScanSig = curSig;
                   pendingChangeSig = null;
                   stableChangeTicks = 0;
+                  tooltipHoldSinceMs = 0;
                 }
               } else if (!lastPostOverlaySig) {
                 lastPostOverlaySig = curSig;
@@ -1538,7 +1607,6 @@
                 const cmpPre = lastWatchPreScanSig ? compareSigs(curSig, lastWatchPreScanSig) : cmpPost;
                 const tabChanged = cmpPost.isTabSwitch && cmpPre.isTabSwitch;
                 const slotCheck =
-                  hasVisibleOverlayTags &&
                   Boolean(lastPostOverlayBuf) &&
                   lastCommittedOverlayItems.length > 0
                     ? vc.haveOverlaidSlotsChanged(
@@ -1552,13 +1620,39 @@
                         lastPostOverlayW,
                         lastPostOverlayH
                       )
-                    : { slotsChanged: false };
+                    : { slotsChanged: false, isLocalizedCluster: false };
                 const slotChanged =
                   slotCheck.slotsChanged &&
                   (lastCommittedOverlayItems.length > 2 || cmpPost.changedCells >= 6);
+                const likelyHoverTooltip =
+                  !tabChanged &&
+                  slotChanged &&
+                  (cmpPost.isTooltipLikely || slotCheck.isLocalizedCluster);
 
-                if (tabChanged || slotChanged) {
+                if (likelyHoverTooltip) {
+                  // Item hover tooltip covering a local patch of the Stash: pause badges cleanly WITHOUT
+                  // running a destructive tooltip-occluded rescan! Instant restore when mouse moves off;
+                  // if a real single-column item edit persists > 2.2s, rescan cleanly.
+                  if (!tooltipHoldSinceMs) tooltipHoldSinceMs = Date.now();
                   if (hasVisibleOverlayTags) {
+                    triggerInstantHide(true, 'stash');
+                  }
+                  if (Date.now() - tooltipHoldSinceMs >= 2200) {
+                    tooltipHoldSinceMs = 0;
+                    pendingChangeSig = null;
+                    stableChangeTicks = 0;
+                    await runFullResScan({
+                      forceShowOverlay: false,
+                      clearOverlayFirst: false,
+                      verifyOpenBeforeCommit: true,
+                    });
+                  }
+                } else if (tabChanged || slotChanged) {
+                  tooltipHoldSinceMs = 0;
+                  // ZERO GHOST TAGS INVARIANT: on ANY real tab switch (Currency -> Tablets, etc.),
+                  // immediately hide AND purge previous tab's cached items so old tags can NEVER return!
+                  if (hasVisibleOverlayTags || lastCommittedOverlayItems.length > 0) {
+                    lastCommittedOverlayItems = [];
                     triggerInstantHide(true, 'stash');
                   }
 
@@ -1578,6 +1672,7 @@
                     stableChangeTicks = 0;
                   }
                 } else {
+                  tooltipHoldSinceMs = 0;
                   pendingChangeSig = null;
                   stableChangeTicks = 0;
                   // CRITICAL HOVER-HIDE RECOVERY INVARIANT:
@@ -1602,7 +1697,7 @@
             }
           }
 
-          // Watch 2nd ROI (PoE2 Ritual Altar window) on the exact same GPU frame (zero extra stream!)
+          // Watch 2nd ROI (PoE2 Ritual Altar window) on the exact same GPU frame (never skipped by Stash unchangedFrame!)
           if (!isScanning) {
             await watchRitualStep();
           }
@@ -1622,10 +1717,12 @@
         lastPostOverlayH = 0;
         lastCommittedOverlayItems = [];
         lastRejectedOpenSig = null;
+        lastRejectedOpenAt = 0;
         pendingOpenSig = null;
         openConfirmTicks = 0;
         pendingChangeSig = null;
         stableChangeTicks = 0;
+        tooltipHoldSinceMs = 0;
         postPaintDelayTicks = 0;
         closedMissCount = 0;
         hasVisibleOverlayTags = false;
@@ -1641,6 +1738,7 @@
         ritualPostOverlayH = 0;
         ritualCommittedItems = [];
         ritualRejectedOpenSig = null;
+        ritualRejectedOpenAt = 0;
         ritualPendingOpenSig = null;
         ritualOpenConfirmTicks = 0;
         ritualPendingChangeSig = null;

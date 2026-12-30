@@ -54,9 +54,10 @@ window.ExileLensVision = (() => {
 
   // Aspect-matched template specs for all non-square PoE2 item shapes
   const RECT_SPECS = {
-    wide: buildRectMask(34, 18),       // 2x1 Belts (Headhunter, Mageblood, etc.)
+    wide: buildRectMask(34, 18),       // 2x1 Belts (Headhunter, Mageblood, etc.) & 3x1/4x1 Relics
     tall: buildRectMask(18, 32),       // 1x2 Flasks & 1x2 Weapons
-    tallNarrow: buildRectMask(14, 34), // 1x3 & 1x4 Wands, Sceptres, Daggers
+    tallNarrow: buildRectMask(14, 34), // 1x3 Wands, Sceptres, Daggers
+    tall1x4: buildRectMask(12, 36),    // 1x4 Spears, Tall Wands, Quivers
     tall2x3: buildRectMask(20, 30),    // 2x3 Body Armours, Medium Shields/Weapons
     tall2x4: buildRectMask(18, 34),    // 2x4 Two-Handed Weapons, Bows, Staves
   };
@@ -283,9 +284,10 @@ window.ExileLensVision = (() => {
 
   function isTrustedIconUrl(url) {
     if (!url || typeof url !== 'string') return false;
+    const norm = url.replace('https://web.poecdn.com//gen/image/', 'https://web.poecdn.com/gen/image/');
     return (
-      url.startsWith('https://assets.poe.ninja/poe2/items/') ||
-      url.startsWith('https://web.poecdn.com/gen/image/')
+      norm.startsWith('https://assets.poe.ninja/poe2/items/') ||
+      norm.startsWith('https://web.poecdn.com/gen/image/')
     );
   }
 
@@ -294,8 +296,9 @@ window.ExileLensVision = (() => {
     const explicit = entries.find((e) => e.aspect && e.aspect !== 'auto')?.aspect || first.aspect || '';
     const gw = Number(first.gridW) || 0;
     const gh = Number(first.gridH) || 0;
-    if (explicit === 'wide' || (gw === 2 && gh === 1)) return 'wide';
-    if (explicit === 'tallNarrow' || (gw === 1 && gh >= 3)) return 'tallNarrow';
+    if (explicit === 'wide' || (gw >= 2 && gh === 1)) return 'wide';
+    if (explicit === 'tall1x4' || (gw === 1 && gh >= 4)) return 'tall1x4';
+    if (explicit === 'tallNarrow' || (gw === 1 && gh === 3)) return 'tallNarrow';
     if (explicit === 'tall2x3' || (gw === 2 && gh === 3)) return 'tall2x3';
     if (explicit === 'tall2x4' || (gw === 2 && gh >= 4)) return 'tall2x4';
     if (explicit === 'tall' || (gw === 1 && gh === 2)) return 'tall';
@@ -305,6 +308,7 @@ window.ExileLensVision = (() => {
     const nh = Math.max(1, img.naturalHeight || 1);
     const ar = nw / nh;
     if (ar >= 1.55) return 'wide';
+    if (ar <= 0.30) return 'tall1x4';
     if (ar <= 0.42) return 'tallNarrow';
     if (ar <= 0.60) return 'tall';
     if (ar <= 0.78) return 'tall2x3';
@@ -331,7 +335,7 @@ window.ExileLensVision = (() => {
       byUrl.get(entry.iconUrl).push(entry);
     }
 
-    const key = `${priceCache?.league || ''}:${byUrl.size}:v219`;
+    const key = `${priceCache?.league || ''}:${byUrl.size}:v220`;
     if (cachedKey === key && cachedBuckets && cachedBuckets.totalCount > 0) {
       return cachedBuckets;
     }
@@ -348,17 +352,18 @@ window.ExileLensVision = (() => {
           wide: [],
           tall: [],
           tallNarrow: [],
+          tall1x4: [],
           tall2x3: [],
           tall2x4: [],
           totalCount: 0,
         };
         let failedCount = 0;
+        const retryQueue = [];
 
         const sqCtx = getSharedSqCtx();
-        const batchSize = 24;
+        const batchSize = 18;
 
-        for (let i = 0; i < groups.length; i += batchSize) {
-          const slice = groups.slice(i, i + batchSize);
+        const processBatch = async (slice, allowQueueRetry) => {
           const dataUrls = await Promise.all(slice.map(([url]) => api.fetchIconDataUrl(url)));
           const decodedImgs = await Promise.all(
             dataUrls.map((d) => (d ? loadImg(d).catch(() => null) : Promise.resolve(null)))
@@ -366,7 +371,8 @@ window.ExileLensVision = (() => {
           for (let j = 0; j < slice.length; j++) {
             const img = decodedImgs[j];
             if (!img) {
-              failedCount++;
+              if (allowQueueRetry) retryQueue.push(slice[j]);
+              else failedCount++;
               continue;
             }
             const url = slice[j][0];
@@ -494,8 +500,20 @@ window.ExileLensVision = (() => {
               failedCount++;
             }
           }
+        };
+
+        for (let i = 0; i < groups.length; i += batchSize) {
+          await processBatch(groups.slice(i, i + batchSize), true);
           if (onProgress) onProgress(Math.min(groups.length, i + batchSize), groups.length);
           if ((i / batchSize) % 3 === 2) await yieldToBrowser();
+        }
+
+        // Gentle second pass for any web.poecdn.com icons that hit transient rate limits
+        if (retryQueue.length > 0) {
+          for (let r = 0; r < retryQueue.length; r += 6) {
+            await processBatch(retryQueue.slice(r, r + 6), false);
+            await yieldToBrowser();
+          }
         }
 
         const loadedRatio = groups.length > 0 ? (groups.length - failedCount) / groups.length : 0;
@@ -525,18 +543,18 @@ window.ExileLensVision = (() => {
     for (const pFrac of pads) {
       const padX = pFrac === 0 ? 0 : Math.max(1, Math.round(box.w * pFrac));
       const padY = pFrac === 0 ? 0 : Math.max(1, Math.round(box.h * pFrac));
-      rCtx.clearRect(0, 0, spec.w, spec.h);
-      rCtx.drawImage(
-        canvas,
-        box.x + padX,
-        box.y + padY,
-        Math.max(1, box.w - padX * 2),
-        Math.max(1, box.h - padY * 2),
-        0,
-        0,
-        spec.w,
-        spec.h
-      );
+      const srcW = Math.max(1, box.w - padX * 2);
+      const srcH = Math.max(1, box.h - padY * 2);
+      // Use the EXACT same aspect-preserving letterbox framing as ensureTemplates() so
+      // 2x1 Belts, 1x3/1x4 Wands/Spears, 2x3 Armours, and 2x4 Weapons NEVER suffer stretch distortion!
+      const sc = Math.min((spec.w - 2) / srcW, (spec.h - 2) / srcH);
+      const dw = srcW * sc;
+      const dh = srcH * sc;
+      const dx = (spec.w - dw) / 2;
+      const dy = (spec.h - dh) / 2;
+      rCtx.fillStyle = '#0B0F20';
+      rCtx.fillRect(0, 0, spec.w, spec.h);
+      rCtx.drawImage(canvas, box.x + padX, box.y + padY, srcW, srcH, dx, dy, dw, dh);
       const rawSd = rCtx.getImageData(0, 0, spec.w, spec.h).data;
       const variants = buildRitualTintVariants(rawSd, box.slotTint, mode);
       for (const sd of variants) {
@@ -760,18 +778,21 @@ window.ExileLensVision = (() => {
         let top = matchRectSlot(canvas, box, box.shape, bucket, isStackedSlot, vc, mode);
         // In Ritual, slight unitPx variance can land a 2x4 Weapon in tall2x3 or a 1x3 Wand in tall;
         // check the single adjacent shape bucket whenever the primary score is weak.
-        if (mode === 'ritual' && (!top[0] || top[0].score < 0.56)) {
+        if (mode === 'ritual' && (!top[0] || top[0].score < 0.58)) {
           const adjMap = {
-            tall2x3: 'tall2x4',
-            tall2x4: 'tall2x3',
-            tall: 'tallNarrow',
-            tallNarrow: 'tall',
+            tall2x3: ['tall2x4'],
+            tall2x4: ['tall2x3', 'tall1x4'],
+            tall: ['tallNarrow'],
+            tallNarrow: ['tall1x4', 'tall'],
+            tall1x4: ['tallNarrow', 'tall2x4'],
           };
-          const adjShape = adjMap[box.shape];
-          if (adjShape && templates[adjShape]?.length) {
-            const adjTop = matchRectSlot(canvas, box, adjShape, templates[adjShape], isStackedSlot, vc, mode);
-            if (adjTop[0] && (!top[0] || adjTop[0].score > top[0].score + 0.03)) {
-              top = adjTop;
+          const adjShapes = adjMap[box.shape] || [];
+          for (const adjShape of adjShapes) {
+            if (templates[adjShape]?.length) {
+              const adjTop = matchRectSlot(canvas, box, adjShape, templates[adjShape], isStackedSlot, vc, mode);
+              if (adjTop[0] && (!top[0] || adjTop[0].score > top[0].score + 0.025)) {
+                top = adjTop;
+              }
             }
           }
         }
@@ -820,12 +841,15 @@ window.ExileLensVision = (() => {
           }
         }
 
-        // Route 2x2 Ritual slots to BOTH square2x2 (Unique Helmets/Gloves/Boots/Shields) AND square
-        // (covers 2x2 Fragments/Boss Keys served via assets.poe.ninja without web.poecdn.com dims!)
-        const sqTpls =
-          mode === 'ritual' && box.isLarge2x2 && templates.square2x2.length > 0
-            ? [...templates.square2x2, ...templates.square]
-            : templates.square;
+        // Route 2x2 AND borderline 2x2 Ritual slots (wu >= 1.32 && hu >= 1.32) to BOTH square2x2
+        // (Unique Helmets/Gloves/Boots/Shields) AND square (1x1 Omens/Rings/Currency/Fragments)!
+        const include2x2 =
+          mode === 'ritual' &&
+          templates.square2x2.length > 0 &&
+          (box.isLarge2x2 || ((Number(box.wu) || 0) >= 1.32 && (Number(box.hu) || 0) >= 1.32));
+        const sqTpls = include2x2
+          ? [...templates.square2x2, ...templates.square]
+          : templates.square;
 
         const shortlist = [];
         for (let t = 0; t < sqTpls.length; t++) {
@@ -1043,6 +1067,7 @@ window.ExileLensVision = (() => {
         box.shape === 'wide' ||
         box.shape === 'tall' ||
         box.shape === 'tallNarrow' ||
+        box.shape === 'tall1x4' ||
         box.shape === 'tall2x3' ||
         box.shape === 'tall2x4' ||
         Boolean(box.isLarge2x2);

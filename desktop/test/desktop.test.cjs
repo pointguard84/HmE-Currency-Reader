@@ -2771,6 +2771,270 @@ test('visionCore v2.19.0: crimson red-wash blue icon hue-flip bypass & 1x1 Ritua
   assert.equal(/const ritualItems = resolveRitualItems\(currentState\);/.test(overlayHtml), true);
 });
 
+// Minimal built-in PNG RGBA decoder (supports 8-bit RGB/RGBA with Paeth/Up/Sub/Avg/None filters) for real screenshot tests
+function decodePngRgbaSync(filePath) {
+  const fs = require('fs');
+  const zlib = require('zlib');
+  const buf = fs.readFileSync(filePath);
+  let off = 8;
+  let width = 0;
+  let height = 0;
+  let colorType = 6;
+  const idatChunks = [];
+  while (off < buf.length) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.toString('ascii', off + 4, off + 8);
+    const data = buf.subarray(off + 8, off + 8 + len);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      colorType = data[9];
+    } else if (type === 'IDAT') {
+      idatChunks.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    off += 12 + len;
+  }
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 4;
+  const stride = width * bpp;
+  const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+  const recon = Buffer.alloc(height * stride);
+  const paeth = (a, b, c) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    const rowOff = y * stride;
+    const inOff = y * (stride + 1) + 1;
+    for (let x = 0; x < stride; x++) {
+      const val = raw[inOff + x];
+      const a = x >= bpp ? recon[rowOff + x - bpp] : 0;
+      const b = y > 0 ? recon[rowOff - stride + x] : 0;
+      const c = x >= bpp && y > 0 ? recon[rowOff - stride + x - bpp] : 0;
+      let out = val;
+      if (filter === 1) out = (val + a) & 255;
+      else if (filter === 2) out = (val + b) & 255;
+      else if (filter === 3) out = (val + ((a + b) >> 1)) & 255;
+      else if (filter === 4) out = (val + paeth(a, b, c)) & 255;
+      recon[rowOff + x] = out;
+    }
+  }
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  if (bpp === 4) {
+    rgba.set(recon);
+  } else {
+    for (let i = 0, j = 0; i < recon.length; i += 3, j += 4) {
+      rgba[j] = recon[i];
+      rgba[j + 1] = recon[i + 1];
+      rgba[j + 2] = recon[i + 2];
+      rgba[j + 3] = 255;
+    }
+  }
+  return { rgba, width, height };
+}
+
+test('visionCore v2.20.0: real PoE2 Gemcutting menu screenshot is rejected by both Stash & Ritual verifiers, while real Currency Stash passes', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const gemPath = path.resolve(__dirname, '..', '..', 'public', 'assets', 'aistudio', 'image_7dd0c97f.png');
+  if (fs.existsSync(gemPath)) {
+    const gem = decodePngRgbaSync(gemPath);
+    const stashVer = visionCore.verifyStashPanelFromRgba(gem.rgba, gem.width, gem.height);
+    assert.equal(
+      stashVer.isRealStash,
+      false,
+      `Gemcutting menu must NEVER pass verifyStashPanelFromRgba (got reason=${stashVer.reason}, slots=${stashVer.slotsCount})`
+    );
+    const ritualVer = visionCore.verifyRitualPanelFromRgba(gem.rgba, gem.width, gem.height);
+    assert.equal(
+      ritualVer.isRealRitual,
+      false,
+      `Gemcutting menu must NEVER pass verifyRitualPanelFromRgba (got reason=${ritualVer.reason}, slots=${ritualVer.slotsCount})`
+    );
+  }
+
+  const stashPath = path.resolve(__dirname, '..', '..', 'public', 'assets', 'aistudio', 'image_61601723.png');
+  if (fs.existsSync(stashPath)) {
+    const full = decodePngRgbaSync(stashPath);
+    // Crop to left 51% where the Currency Stash ROI sits
+    const cw = Math.floor(full.width * 0.51);
+    const ch = full.height;
+    const crop = new Uint8ClampedArray(cw * ch * 4);
+    for (let y = 0; y < ch; y++) {
+      const srcOff = y * full.width * 4;
+      crop.set(full.rgba.subarray(srcOff, srcOff + cw * 4), y * cw * 4);
+    }
+    const stashVer = visionCore.verifyStashPanelFromRgba(crop, cw, ch);
+    assert.equal(stashVer.isRealStash, true, `Real Currency Stash must pass verifyStashPanelFromRgba (reason=${stashVer.reason})`);
+    assert.ok(stashVer.slotsCount >= 35, `Expected >=35 detected Currency Stash slots, got ${stashVer.slotsCount}`);
+  }
+});
+
+test('visionCore v2.20.0: dark-to-dark Stash Tab switch (Currency -> Tablets) triggers immediate clear, while localized hover tooltip does not', () => {
+  const w = 64;
+  const h = 64;
+  const currencyBuf = new Uint8ClampedArray(w * h * 4);
+  const tabletsBuf = new Uint8ClampedArray(w * h * 4);
+  const tooltipBuf = new Uint8ClampedArray(w * h * 4);
+
+  // Fill both tabs with dark PoE2 slate base
+  for (let i = 0; i < w * h * 4; i += 4) {
+    currencyBuf[i] = 14; currencyBuf[i + 1] = 16; currencyBuf[i + 2] = 24; currencyBuf[i + 3] = 255;
+    tabletsBuf[i] = 14; tabletsBuf[i + 1] = 16; tabletsBuf[i + 2] = 24; tabletsBuf[i + 3] = 255;
+  }
+
+  // Paint Currency tab orbs distributed across all 4 quadrants
+  const paintRect = (buf, x0, y0, rw, rh, rgb) => {
+    for (let y = y0; y < y0 + rh; y++) {
+      for (let x = x0; x < x0 + rw; x++) {
+        const k = (y * w + x) * 4;
+        buf[k] = rgb[0]; buf[k + 1] = rgb[1]; buf[k + 2] = rgb[2]; buf[k + 3] = 255;
+      }
+    }
+  };
+  const currencyItems = [];
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 5; col++) {
+      const x = 4 + col * 11;
+      const y = 8 + row * 12;
+      paintRect(currencyBuf, x, y, 7, 7, [120 + row * 25, 165, 220 - col * 20]);
+      currencyItems.push({ xPct: (x / w) * 100, yPct: (y / h) * 100, wPct: (7 / w) * 100, hPct: (7 / h) * 100 });
+    }
+  }
+  // Top strip sub-tabs on Tablets tab (Fragments / Tablets / Trials headers) + different slot layout
+  paintRect(tabletsBuf, 6, 1, 52, 5, [120, 96, 60]);
+  for (let col = 0; col < 4; col++) {
+    paintRect(tabletsBuf, 5 + col * 13, 14, 9, 9, [95, 45, 45]);
+  }
+
+  const sigCurrency = visionCore.computeRoiSignatureRgb(currencyBuf, w, h, 'rgba');
+  const sigTablets = visionCore.computeRoiSignatureRgb(tabletsBuf, w, h, 'rgba');
+  const tabCmp = visionCore.compareRoiSignatures(sigTablets, sigCurrency);
+  assert.equal(tabCmp.isTabSwitch, true, `Dark-to-dark Currency->Tablets tab switch must set isTabSwitch=true (got ${JSON.stringify(tabCmp)})`);
+  const slotSwitch = visionCore.haveOverlaidSlotsChanged(tabletsBuf, w, h, 'rgba', currencyBuf, currencyItems, 'rgba', w, h);
+  assert.equal(slotSwitch.slotsChanged, true, `Currency->Tablets switch must set slotsChanged=true (got ${JSON.stringify(slotSwitch)})`);
+
+  // Localized hover tooltip over just 2 adjacent slots in quadrant 0
+  tooltipBuf.set(currencyBuf);
+  paintRect(tooltipBuf, 4, 8, 18, 18, [26, 28, 34]);
+  const sigTooltip = visionCore.computeRoiSignatureRgb(tooltipBuf, w, h, 'rgba');
+  const ttCmp = visionCore.compareRoiSignatures(sigTooltip, sigCurrency);
+  assert.equal(ttCmp.isTabSwitch, false, `Localized 1-quadrant hover tooltip must NOT trigger isTabSwitch (got ${JSON.stringify(ttCmp)})`);
+  const slotTt = visionCore.haveOverlaidSlotsChanged(tooltipBuf, w, h, 'rgba', currencyBuf, currencyItems, 'rgba', w, h);
+  assert.equal(slotTt.isLocalizedCluster, true, `Small 1-quadrant hover tooltip must flag isLocalizedCluster=true (got ${JSON.stringify(slotTt)})`);
+});
+
+test('visionCore v2.20.0: Ritual 2x2-heavy board preserves true 1x1 estUnit, classifies tall1x4 Spears, and rejects warm stone / circular gems', () => {
+  const w = 560;
+  const h = 340;
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h * 4; i += 4) {
+    rgba[i] = 10; rgba[i + 1] = 10; rgba[i + 2] = 12; rgba[i + 3] = 255;
+  }
+
+  const paintSlot = (x0, y0, sw, sh, bg, art) => {
+    for (let y = y0; y < y0 + sh; y++) {
+      for (let x = x0; x < x0 + sw; x++) {
+        const k = (y * w + x) * 4;
+        const insetX = Math.min(x - x0, x0 + sw - 1 - x);
+        const insetY = Math.min(y - y0, y0 + sh - 1 - y);
+        const isArt = insetX >= 6 && insetY >= 6;
+        const c = isArt ? art : bg;
+        rgba[k] = c[0]; rgba[k + 1] = c[1]; rgba[k + 2] = c[2]; rgba[k + 3] = 255;
+      }
+    }
+  };
+
+  // Three 2x2 Uniques (96x96 each — previously fooled median estUnit into 96px!)
+  paintSlot(20, 20, 96, 96, [18, 22, 58], [185, 130, 68]);
+  paintSlot(128, 20, 96, 96, [68, 16, 18], [195, 145, 76]);
+  paintSlot(236, 20, 96, 96, [18, 22, 58], [175, 120, 64]);
+  // One 1x1 Omen (48x48)
+  paintSlot(344, 20, 48, 48, [68, 16, 18], [210, 175, 240]);
+  // One 2x1 Belt (Headhunter, 96x48)
+  paintSlot(344, 78, 96, 48, [68, 16, 18], [215, 170, 88]);
+  // One 1x4 Spear/Quiver (48x192)
+  paintSlot(456, 20, 48, 192, [18, 22, 58], [205, 185, 140]);
+  // Decoy: Circular red Support Gem medallion sitting on dark stone (NO flat rectangular perimeter!)
+  for (let y = 160; y < 230; y++) {
+    for (let x = 40; x < 110; x++) {
+      const dx = x - 75;
+      const dy = y - 195;
+      if (dx * dx + dy * dy <= 28 * 28) {
+        const k = (y * w + x) * 4;
+        rgba[k] = 160; rgba[k + 1] = 24; rgba[k + 2] = 24; rgba[k + 3] = 255;
+      }
+    }
+  }
+
+  const det = visionCore.detectRitualSlotsFromRgba(rgba, w, h);
+  assert.equal(det.slots.length, 6, `Expected exactly 6 real Ritual slots (circular gem rejected), got ${det.slots.length}`);
+  assert.ok(det.slots.some((s) => s.shape === 'tall1x4'), '1x4 Spear/Quiver must be classified as tall1x4');
+  assert.ok(det.slots.some((s) => s.shape === 'wide'), '2x1 Belt must be classified as wide');
+  assert.equal(det.slots.filter((s) => s.shape === 'square' && s.isLarge2x2).length, 3, 'All three 2x2 Uniques must remain isLarge2x2=true');
+  assert.equal(det.slots.filter((s) => s.shape === 'square' && !s.isLarge2x2).length, 1, '1x1 Omen must remain isLarge2x2=false');
+  assert.equal(visionCore.isRitualDeferredSlotBg(84, 66, 48), false, 'Warm brown UI stone must not match deferred golden-amber');
+  assert.equal(visionCore.isRitualDeferredSlotBg(112, 84, 24), true, 'Saturated golden-amber deferred slot must still match');
+});
+
+test('v2.20.0 multi-source catalog & desktop wiring: poe2scout parser, UniqueSanctumRelics, tall1x4, letterbox matchRectSlot, and anti-ghost scanner guards', () => {
+  const fs = require('fs');
+  const path = require('path');
+
+  // 1) poe2scout parser converts Exalted -> Divine/Chaos, normalizes //gen/image/, drops <=0 and placeholders
+  const { entries: parsed } = poeNinja.parsePoe2ScoutItems(
+    [
+      {
+        Name: 'The Last Flame',
+        Category: 'UniqueRelic',
+        CurrentPrice: 1200,
+        IconUrl: 'https://web.poecdn.com//gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvUmVsaWNzL1VuaXF1ZVJlbGljMSIsInciOjQsImgiOjF9XQ/abc/Relic.png',
+      },
+      { Name: 'Headhunter', Category: 'UniqueBelt', CurrentPrice: 4500, IconUrl: 'https://web.poecdn.com/gen/image/hh.png' },
+      { Name: 'INCOMPLETE', Category: 'UniqueWeapon', CurrentPrice: 99, IconUrl: 'https://web.poecdn.com/gen/image/x.png' },
+      { Name: 'Zero Price Junk', Category: 'UniqueArmour', CurrentPrice: 0, IconUrl: 'https://web.poecdn.com/gen/image/z.png' },
+    ],
+    [
+      { Text: 'Divine Orb', RelativePrice: 300 },
+      { Text: 'Chaos Orb', RelativePrice: 2 },
+    ],
+    150
+  );
+  assert.equal(parsed.length, 2, 'Should keep only valid priced items and drop placeholders/zero-price entries');
+  assert.equal(parsed[0].category, 'UniqueSanctumRelics');
+  assert.equal(parsed[0].divineValue, 4);
+  assert.equal(parsed[0].iconUrl.includes('//gen/image/'), false, 'Double-slash //gen/image/ must be normalized');
+  assert.equal(parsed[1].name, 'Headhunter');
+  assert.equal(parsed[1].divineValue, 15);
+
+  // 2) UniqueSanctumRelics category & tall1x4 grid dim support
+  assert.ok(
+    poeNinja.STASH_ITEM_CATEGORIES.some((c) => c.type === 'UniqueSanctumRelics'),
+    'UniqueSanctumRelics must be included in STASH_ITEM_CATEGORIES'
+  );
+  const spearUrl = `https://web.poecdn.com/gen/image/${Buffer.from(
+    JSON.stringify([25, 14, { f: '2DItems/Weapons/Spear', w: 1, h: 4 }])
+  ).toString('base64')}/hash/Spear.png`;
+  assert.equal(poeNinja.parsePoecdnGridDims(spearUrl)?.aspect, 'tall1x4');
+
+  // 3) Architectural wiring checks in scanner.html, poe2Vision.js, and main.cjs
+  const scannerHtml = fs.readFileSync(path.join(__dirname, '..', 'src', 'scanner.html'), 'utf8');
+  const visionJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'poe2Vision.js'), 'utf8');
+  const mainCjs = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.cjs'), 'utf8');
+  assert.equal(/Boolean\(pendingOpenSig\)\s*\|\|/.test(scannerHtml), true, 'scanner.html anyPending must include pendingOpenSig');
+  assert.equal(/function roisOverlap\(/.test(scannerHtml), true, 'scanner.html must include Stash/Ritual ROI overlap guard');
+  assert.equal(/lastCommittedOverlayItems = \[\];/.test(scannerHtml), true, 'scanner.html must purge lastCommittedOverlayItems on tab switch');
+  assert.equal(/likelyHoverTooltip/.test(scannerHtml), true, 'scanner.html must support localized hover-tooltip hold');
+  assert.equal(/tall1x4:\s*buildRectMask\(12,\s*36\)/.test(visionJs), true, 'poe2Vision.js must include tall1x4 template spec');
+  assert.equal(/runWithIconHostSlot/.test(mainCjs), true, 'main.cjs must throttle icon fetches per host');
+});
+
+
 
 
 

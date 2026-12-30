@@ -40,9 +40,9 @@ const {
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.19.0';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.20.0';
   } catch {
-    return '2.19.0';
+    return '2.20.0';
   }
 })();
 
@@ -2035,6 +2035,9 @@ ipcMain.handle('exilelens:scan-screenshot-file', async () => {
 function isAllowedIconUrl(urlStr) {
   try {
     const parsed = new URL(String(urlStr || ''));
+    if (parsed.hostname === 'web.poecdn.com' && parsed.pathname.includes('//')) {
+      parsed.pathname = parsed.pathname.replace(/\/{2,}/g, '/');
+    }
     const isPoeNinja =
       parsed.protocol === 'https:' &&
       parsed.hostname === 'assets.poe.ninja' &&
@@ -2049,9 +2052,34 @@ function isAllowedIconUrl(urlStr) {
   }
 }
 
+const iconHostSemaphores = new Map();
+function runWithIconHostSlot(hostKey, maxConcurrent, fn) {
+  let state = iconHostSemaphores.get(hostKey);
+  if (!state) {
+    state = { active: 0, queue: [] };
+    iconHostSemaphores.set(hostKey, state);
+  }
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      state.active++;
+      Promise.resolve()
+        .then(fn)
+        .then(resolve, reject)
+        .finally(() => {
+          state.active = Math.max(0, state.active - 1);
+          const next = state.queue.shift();
+          if (next) next();
+        });
+    };
+    if (state.active < maxConcurrent) start();
+    else state.queue.push(start);
+  });
+}
+
 /**
  * Resilient disk-cached official PoE2 icon fetcher with in-flight deduplication,
- * atomic disk writes, redirect host verification, 2 MB cap, and 3x retry.
+ * per-host concurrency limiting (prevents web.poecdn.com 429 rate limits when loading
+ * 500+ Unique icons), atomic disk writes, redirect host verification, 2 MB cap, and 429 backoff.
  */
 ipcMain.handle('exilelens:fetch-icon-dataurl', async (_evt, rawUrl) => {
   try {
@@ -2075,10 +2103,14 @@ ipcMain.handle('exilelens:fetch-icon-dataurl', async (_evt, rawUrl) => {
       return pendingIconFetches.get(safeUrl);
     }
 
-    const fetchPromise = (async () => {
-      for (let attempt = 0; attempt < 3; attempt++) {
+    const hostKey = isPoeCdn ? 'web.poecdn.com' : 'assets.poe.ninja';
+    const maxConcurrent = isPoeCdn ? 6 : 16;
+
+    const fetchPromise = runWithIconHostSlot(hostKey, maxConcurrent, async () => {
+      for (let attempt = 0; attempt < 4; attempt++) {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 6000);
+        const timer = setTimeout(() => controller.abort(), 7000);
+        let retryDelayMs = 260 * (attempt + 1);
         try {
           const res = await fetch(safeUrl, {
             headers: { 'User-Agent': `ExileLens-PoE2-Desktop/${PKG_VERSION} (+https://poe.ninja/poe2)` },
@@ -2107,17 +2139,21 @@ ipcMain.handle('exilelens:fetch-icon-dataurl', async (_evt, rawUrl) => {
             }
           }
           if (res.status === 404) return null;
+          if (res.status === 429 || res.status === 503) {
+            const ra = Number.parseInt(res.headers.get('retry-after') || '0', 10);
+            retryDelayMs = Number.isFinite(ra) && ra > 0 && ra <= 5 ? ra * 1000 : 550 * (attempt + 1);
+          }
         } catch {
-          // Retry with short backoff
+          // Retry with backoff
         } finally {
           clearTimeout(timer);
         }
-        if (attempt < 2) {
-          await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+        if (attempt < 3) {
+          await new Promise((r) => setTimeout(r, retryDelayMs));
         }
       }
       return null;
-    })();
+    });
 
     pendingIconFetches.set(safeUrl, fetchPromise);
     try {
