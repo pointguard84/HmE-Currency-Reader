@@ -2294,9 +2294,9 @@
     const isStillOpen =
       isOpen ||
       (!isHdrDarkenedGameplay &&
-        darkRatio >= 0.52 &&
-        veryBrightRatio <= 0.26 &&
-        borderDarkRatio >= 0.46 &&
+        darkRatio >= 0.46 &&
+        veryBrightRatio <= 0.32 &&
+        borderDarkRatio >= 0.40 &&
         hasStashTexture);
 
     // Ritual Altar Tribute window candidate (recognizes indigo, crimson unaffordable & amber deferred slots
@@ -2371,6 +2371,65 @@
       };
     }
     return { shouldRestore: false, reason: 'already-visible' };
+  }
+
+  /**
+   * Pure Stash watch state-machine (v2.24.0): guarantees the Stash price overlay stays
+   * 100% persistent whenever the user hovers over ANY item (small or tall 6-mod tooltip),
+   * and ONLY triggers hide/rescan when the user actually switches Stash tabs (or sub-tabs).
+   */
+  function evaluateStashWatchDelta({
+    cmpPost = null,
+    cmpPre = null,
+    slotCheck = null,
+    committedItemCount = 0,
+  } = {}) {
+    const tabChanged = Boolean(cmpPost?.isTabSwitch && cmpPre?.isTabSwitch);
+    if (tabChanged) {
+      return { action: 'tab-switch', reason: 'full-tab-switch' };
+    }
+
+    const slotsChanged = Boolean(slotCheck?.slotsChanged);
+    const isLocalizedCluster = Boolean(slotCheck?.isLocalizedCluster);
+    const isTooltipLikely = Boolean(cmpPost?.isTooltipLikely);
+    const changedQuads = Number(slotCheck?.changedQuads) || 0;
+    const changedCount = Number(slotCheck?.changedCount) || 0;
+    const slotRatio = Number(slotCheck?.ratio) || 0;
+    const changedCells = Number(cmpPost?.changedCells) || 0;
+    const sigQuads = Number(cmpPost?.changedQuadrants) || 0;
+
+    // A true tab switch between two dark grids (e.g. Tablets sub-tab 1 -> empty sub-tab 2,
+    // or a sparse 1-2 item Normal tab -> empty Normal tab where all items vanish WITHOUT a tooltip)
+    // replaces slots across >= 3 quadrants OR clears almost all items cleanly without tooltip geometry.
+    const allSparseItemsVanishedWithoutTooltip =
+      committedItemCount >= 1 &&
+      committedItemCount <= 2 &&
+      changedCount === committedItemCount &&
+      !isTooltipLikely &&
+      changedCells <= 10;
+
+    const widespreadNonTooltipSlotSwitch =
+      slotsChanged &&
+      !isLocalizedCluster &&
+      !isTooltipLikely &&
+      (changedQuads >= 3 ||
+        (committedItemCount >= 4 && slotRatio >= 0.78) ||
+        (committedItemCount <= 3 &&
+          changedCount === committedItemCount &&
+          changedCells >= 24 &&
+          sigQuads >= 3) ||
+        allSparseItemsVanishedWithoutTooltip);
+
+    if (widespreadNonTooltipSlotSwitch) {
+      return { action: 'tab-switch', reason: 'slots-replaced' };
+    }
+
+    // Any localized tooltip, item hover highlight, or partial slot occlusion -> HOLD overlay persistently!
+    if (isTooltipLikely || Boolean(cmpPost?.isChanged) || changedCount > 0) {
+      return { action: 'hover-hold', reason: 'item-hover-persistent' };
+    }
+
+    return { action: 'steady', reason: 'unchanged' };
   }
 
   /**
@@ -2500,22 +2559,42 @@
     const meanDiff = diffSum / Math.max(1, cells);
     const isChanged = meanDiff >= 7.0 || changedCells >= 12;
 
-    // A PoE2 item hover tooltip is a single localized rectangle (<= 2 quadrants, never redraws sub-tab header bar)
-    const isTooltipLikely =
+    // A PoE2 item hover tooltip is a single localized rectangle:
+    //  1) 1-2 quadrants anywhere in the panel, OR
+    //  2) a tall/centered 6-mod tooltip crossing the center crosshairs (3-4 quadrants) while
+    //     keeping a compact bounding box and leaving the header bar & outer perimeter untouched!
+    const isSmallOrMidTooltip =
       changedCells >= 6 &&
       changedQuadrants <= 2 &&
-      blocksChanged <= 6 &&
-      perimeterChanged <= 10 &&
-      topStripChanged <= 4 &&
-      (bboxW <= 9 || bboxH <= 10);
+      blocksChanged <= 8 &&
+      perimeterChanged <= 12 &&
+      topStripChanged <= 5 &&
+      (bboxW <= 11 || bboxH <= 12);
+    const isTallCenterTooltip =
+      changedCells >= 6 &&
+      changedQuadrants >= 3 &&
+      blocksChanged <= 7 &&
+      perimeterChanged <= 6 &&
+      topStripChanged <= 3 &&
+      unchangedCells >= 160 &&
+      bboxW <= 10 &&
+      bboxH <= 12 &&
+      bboxW * bboxH <= 110;
+    const isTooltipLikely = isSmallOrMidTooltip || isTallCenterTooltip;
 
     // Broadened dark-to-dark Special Tab switch detection (e.g. Currency -> Fragments/Tablets!):
     // Catches switching between two dark tabs even when dark black cells stay dark (`unchangedCells > 165`),
-    // while strictly staying immune to localized item hover tooltips!
+    // while strictly staying immune to localized & tall PoE2 item hover tooltips!
     const isFullPanelSwitch =
       changedCells >= 30 &&
       changedQuadrants >= 3 &&
-      blocksChanged >= 5;
+      blocksChanged >= 5 &&
+      !isTallCenterTooltip &&
+      (changedQuadrants === 4 ||
+        perimeterChanged >= 10 ||
+        topStripChanged >= 5 ||
+        unchangedCells < 145 ||
+        changedCells >= 58);
     const isHeaderAndBodySwitch =
       topStripChanged >= 5 &&
       changedCells >= 24 &&
@@ -3199,6 +3278,69 @@
     const slotsCount = Array.isArray(det?.slots) ? det.slots.length : 0;
 
     if (slotsCount >= 1) {
+      const isRitualGrid = String(det?.detectionPass || '').startsWith('ritual-grid');
+      const hasRitualTint = det.slots.some(
+        (s) => s && (s.slotTint === 'crimson' || s.slotTint === 'amber')
+      );
+
+      // Anti-Stash-Overlap Guard (v2.24.0):
+      // When the Ritual ROI slightly overlaps the Stash ROI (e.g. 94px / 11.7% on the left edge),
+      // plain indigo Stash slots bleeding into the overlap edge must NEVER trigger a Ritual scan!
+      // Authentic Ritual grids (`ritual-grid-*`) and crimson/amber Tribute slots always pass.
+      if (!isRitualGrid && !hasRitualTint) {
+        const overlap = options && options.stashOverlapNorm;
+        if (
+          overlap &&
+          Number.isFinite(overlap.x0) &&
+          Number.isFinite(overlap.y0) &&
+          Number.isFinite(overlap.x1) &&
+          Number.isFinite(overlap.y1)
+        ) {
+          const overlapArea = Math.max(0, overlap.x1 - overlap.x0) * Math.max(0, overlap.y1 - overlap.y0);
+          if (overlapArea > 0 && overlapArea < 0.7) {
+            const margin = 0.03;
+            const allInsideOverlap = det.slots.every((s) => {
+              const cx = (s.x + s.w * 0.5) / width;
+              const cy = (s.y + s.h * 0.5) / height;
+              return (
+                cx >= overlap.x0 - margin &&
+                cx <= overlap.x1 + margin &&
+                cy >= overlap.y0 - margin &&
+                cy <= overlap.y1 + margin
+              );
+            });
+            if (allInsideOverlap) {
+              return {
+                isRealRitual: false,
+                reason: 'all-slots-inside-stash-overlap',
+                slotsCount: 0,
+                detection: det,
+                uiGeo,
+                needsItemMatchConfirm: true,
+              };
+            }
+          }
+        }
+
+        let minSlotLeft = width;
+        let maxSlotRight = 0;
+        for (let i = 0; i < det.slots.length; i++) {
+          const s = det.slots[i];
+          if (s.x < minSlotLeft) minSlotLeft = s.x;
+          if (s.x + s.w > maxSlotRight) maxSlotRight = s.x + s.w;
+        }
+        if (maxSlotRight <= width * 0.28 || minSlotLeft >= width * 0.72) {
+          return {
+            isRealRitual: false,
+            reason: 'stash-edge-overlap-strip',
+            slotsCount: 0,
+            detection: det,
+            uiGeo,
+            needsItemMatchConfirm: true,
+          };
+        }
+      }
+
       return {
         isRealRitual: true,
         reason: 'ritual-occupied-slots',
@@ -4675,6 +4817,7 @@
     detectRitualSlotsFromRgba,
     detectStashOpenFromThumbnail,
     evaluateOverlayRecoveryState,
+    evaluateStashWatchDelta,
     evaluateRitualWatchDelta,
     computeRoiSignatureRgb,
     compareRoiSignatures,

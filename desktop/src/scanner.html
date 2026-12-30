@@ -153,6 +153,23 @@
         return minArea > 0 && inter / minArea >= 0.25;
       }
 
+      // Computes the exact intersection of `otherNorm` inside `targetNorm` in 0..1 local coordinates
+      // (returns null if disjoint). Catches even narrow partial edge overlaps (e.g. 94px / 11.7%)!
+      function getRoiOverlapInTarget(otherNorm, targetNorm) {
+        if (!otherNorm || !targetNorm || targetNorm.nw <= 0 || targetNorm.nh <= 0) return null;
+        const ix0 = Math.max(otherNorm.nx, targetNorm.nx);
+        const iy0 = Math.max(otherNorm.ny, targetNorm.ny);
+        const ix1 = Math.min(otherNorm.nx + otherNorm.nw, targetNorm.nx + targetNorm.nw);
+        const iy1 = Math.min(otherNorm.ny + otherNorm.nh, targetNorm.ny + targetNorm.nh);
+        if (ix1 <= ix0 || iy1 <= iy0) return null;
+        return {
+          x0: (ix0 - targetNorm.nx) / targetNorm.nw,
+          y0: (iy0 - targetNorm.ny) / targetNorm.nh,
+          x1: (ix1 - targetNorm.nx) / targetNorm.nw,
+          y1: (iy1 - targetNorm.ny) / targetNorm.nh,
+        };
+      }
+
       function computeSignatureRgb(buf, w, h, format = 'rgba') {
         return vc.computeRoiSignatureRgb(buf, w, h, format);
       }
@@ -933,10 +950,12 @@
 
           let preDetected = preCaptured?.preDetected || null;
           if (verifyOpenBeforeCommit && !forceShowOverlay) {
+            const stashOverlapNorm = getRoiOverlapInTarget(getNormalizedRoi(currentState), ritualNorm);
             const ritualCheck =
               inspected.rgba && inspected.width > 0 && inspected.height > 0
                 ? vc.verifyRitualPanelFromRgba(inspected.rgba, inspected.width, inspected.height, {
                     allowTooltipTolerance: true,
+                    stashOverlapNorm,
                   })
                 : { isRealRitual: false };
             if (!ritualCheck?.isRealRitual) {
@@ -1052,16 +1071,11 @@
           }
           return;
         }
-        // Mutual exclusion: Stash and Ritual both open on the left side of PoE2.
-        // Only suppress Ritual when Stash is actively displaying verified Stash item tags!
-        // Never block Ritual on a 0-item Stash claim (which previously hijacked Ritual opens!).
+        // Strict mutual exclusion (v2.24.0): In PoE2, Stash (Hideout/Town) and Ritual Altar (Map)
+        // can NEVER be open simultaneously! Always suppress Ritual whenever Stash is open (or
+        // mid-confirming on tick 1-2), regardless of overlap percentage, empty tab, or item hover!
         const stashNorm = getNormalizedRoi(currentState);
-        if (
-          reportedStashOpen &&
-          hasVisibleOverlayTags &&
-          lastCommittedOverlayItems.length >= 2 &&
-          roisOverlap(stashNorm, ritualNorm)
-        ) {
+        if (reportedStashOpen) {
           ritualPendingOpenSig = null;
           ritualOpenConfirmTicks = 0;
           if (reportedRitualOpen) {
@@ -1071,6 +1085,11 @@
             ritualCommittedItems = [];
             await api.reportRitualVisibility(false);
           }
+          return;
+        }
+        if (!reportedRitualOpen && openConfirmTicks > 0 && Boolean(pendingOpenSig)) {
+          ritualPendingOpenSig = null;
+          ritualOpenConfirmTicks = 0;
           return;
         }
         if (isScanning) return;
@@ -1132,7 +1151,7 @@
             ritualOpenConfirmTicks = 1;
             return;
           }
-          const requiredOpenTicks = watchMode === 'track-processor' ? 2 : 1;
+          const requiredOpenTicks = watchMode === 'track-processor' ? 3 : 2;
           if (ritualOpenConfirmTicks < requiredOpenTicks) return;
 
           ritualPendingOpenSig = null;
@@ -1176,9 +1195,12 @@
           const cap = await api.captureRoiNative(ritualNorm, dispId, { hideControlWin: false });
           if (!cap || !cap.ok || (!cap.bgra && !cap.dataUrl)) return;
           const inspected = await decodeCaptureForRitual(cap);
+          const stashOverlapNorm = getRoiOverlapInTarget(stashNorm, ritualNorm);
           const ritualVer =
             inspected.rgba && inspected.width > 0 && inspected.height > 0
-              ? vc.verifyRitualPanelFromRgba(inspected.rgba, inspected.width, inspected.height)
+              ? vc.verifyRitualPanelFromRgba(inspected.rgba, inspected.width, inspected.height, {
+                  stashOverlapNorm,
+                })
               : { isRealRitual: false };
           if (!ritualVer.isRealRitual) {
             ritualRejectedOpenSig = curSig;
@@ -1677,34 +1699,24 @@
                         lastPostOverlayW,
                         lastPostOverlayH
                       )
-                    : { slotsChanged: false, isLocalizedCluster: false };
-                const slotChanged =
-                  slotCheck.slotsChanged &&
-                  (lastCommittedOverlayItems.length > 2 || cmpPost.changedCells >= 6);
-                const likelyHoverTooltip =
-                  !tabChanged &&
-                  slotChanged &&
-                  (cmpPost.isTooltipLikely || slotCheck.isLocalizedCluster);
+                    : { slotsChanged: false, isLocalizedCluster: false, changedCount: 0, changedQuads: 0, ratio: 0 };
+                const stashDelta = vc.evaluateStashWatchDelta({
+                  cmpPost,
+                  cmpPre,
+                  slotCheck,
+                  committedItemCount: lastCommittedOverlayItems.length,
+                });
+                const likelyHoverTooltip = stashDelta.action === 'hover-hold';
 
                 if (likelyHoverTooltip) {
-                  // Item hover tooltip covering a local patch of the Stash: pause badges cleanly WITHOUT
-                  // running a destructive tooltip-occluded rescan! Instant restore when mouse moves off;
-                  // if a real single-column item edit persists > 2.2s, rescan cleanly.
-                  if (!tooltipHoldSinceMs) tooltipHoldSinceMs = Date.now();
-                  if (hasVisibleOverlayTags) {
-                    triggerInstantHide(true, 'stash');
-                  }
-                  if (Date.now() - tooltipHoldSinceMs >= 2200) {
-                    tooltipHoldSinceMs = 0;
-                    pendingChangeSig = null;
-                    stableChangeTicks = 0;
-                    await runFullResScan({
-                      forceShowOverlay: false,
-                      clearOverlayFirst: false,
-                      verifyOpenBeforeCommit: true,
-                    });
-                  }
-                } else if (tabChanged || slotChanged) {
+                  // PERSISTENT STASH OVERLAY (v2.24.0):
+                  // Hovering over any item (small or tall 6-mod tooltip) keeps price tags 100% visible
+                  // and NEVER hides the overlay or triggers a tooltip-occluded rescan!
+                  // Overlay only clears/rescans when the user switches Stash tabs or closes the Stash.
+                  tooltipHoldSinceMs = 0;
+                  pendingChangeSig = null;
+                  stableChangeTicks = 0;
+                } else if (stashDelta.action === 'tab-switch') {
                   tooltipHoldSinceMs = 0;
                   // ZERO GHOST TAGS INVARIANT: on ANY real tab switch (Currency -> Tablets, etc.),
                   // immediately hide AND purge previous tab's cached items so old tags can NEVER return!
@@ -1732,16 +1744,15 @@
                   tooltipHoldSinceMs = 0;
                   pendingChangeSig = null;
                   stableChangeTicks = 0;
-                  // CRITICAL HOVER-HIDE RECOVERY INVARIANT:
-                  // If a transient item-hover tooltip or mid-scan abort hid the overlay while the
-                  // stash stayed open, restore cached price tags IMMEDIATELY once the tooltip closes!
+                  // RECOVERY INVARIANT: if a mid-scan abort ever temporarily hid the overlay while
+                  // the Stash stayed open on the exact same tab, restore cached price tags immediately.
                   const recovery = vc.evaluateOverlayRecoveryState({
                     reportedOpen: reportedStashOpen,
                     hasVisibleTags: hasVisibleOverlayTags,
                     isTemporarilyHidden: isOverlayTemporarilyHidden,
                     committedItemCount: lastCommittedOverlayItems.length,
                     tabChanged,
-                    slotChanged,
+                    slotChanged: false,
                   });
                   if (recovery.shouldRestore) {
                     hasVisibleOverlayTags = true;

@@ -3056,7 +3056,7 @@ test('visionCore v2.21.0: real PoE2 12x10 Ritual Favor screenshot detects all 9 
   const scannerHtml = fs.readFileSync(path.join(__dirname, '..', 'src', 'scanner.html'), 'utf8');
   const visionJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'poe2Vision.js'), 'utf8');
   assert.equal(/isLikelyRitualGridFromRgba/.test(scannerHtml), true, 'scanner.html must yield overlapping Stash ROI on 12x10 Ritual grid');
-  assert.equal(/hasVisibleOverlayTags\s*&&\s*lastCommittedOverlayItems\.length\s*>=\s*2/.test(scannerHtml), true, 'scanner.html must only block Ritual when Stash actively displays >=2 tags');
+  assert.equal(/if \(reportedStashOpen\)\s*\{[\s\S]{0,520}reportRitualVisibility\(false\)/.test(scannerHtml), true, 'scanner.html must unconditionally suppress Ritual while Stash is open');
   assert.equal(/const dualRitualMasks = !useQuadMask && mode === 'ritual';/.test(visionJs), true, 'poe2Vision.js must enable dualRitualMasks for both 1x1 and 2x2 Ritual slots');
 });
 
@@ -3360,4 +3360,184 @@ test('v2.23.0 UI clarity & architecture invariants: 3-tab Control Center, clean 
   assert.equal(/aria-label="Hauptnavigation"/.test(appTsx), true);
   assert.equal(/pointguard84|HmE-Currency-Reader/.test(appTsx), false);
 });
+
+test('visionCore v2.24.0: evaluateStashWatchDelta keeps Stash overlay persistent on small & tall hover tooltips while switching cleanly on tab change', () => {
+  const w = 64;
+  const h = 64;
+  const baseBuf = new Uint8ClampedArray(w * h * 4);
+  const smallHoverBuf = new Uint8ClampedArray(w * h * 4);
+  const tallHoverBuf = new Uint8ClampedArray(w * h * 4);
+  const switchedTabBuf = new Uint8ClampedArray(w * h * 4);
+
+  for (let i = 0; i < w * h * 4; i += 4) {
+    baseBuf[i] = 14; baseBuf[i + 1] = 16; baseBuf[i + 2] = 24; baseBuf[i + 3] = 255;
+    switchedTabBuf[i] = 14; switchedTabBuf[i + 1] = 16; switchedTabBuf[i + 2] = 24; switchedTabBuf[i + 3] = 255;
+  }
+  const paintRect = (buf, x0, y0, rw, rh, rgb) => {
+    for (let y = y0; y < Math.min(h, y0 + rh); y++) {
+      for (let x = x0; x < Math.min(w, x0 + rw); x++) {
+        const k = (y * w + x) * 4;
+        buf[k] = rgb[0]; buf[k + 1] = rgb[1]; buf[k + 2] = rgb[2]; buf[k + 3] = 255;
+      }
+    }
+  };
+
+  // Paint a Currency/Tablets tab with 12 occupied slots across all 4 quadrants
+  const items = [];
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 4; col++) {
+      const x = 6 + col * 14;
+      const y = 10 + row * 16;
+      paintRect(baseBuf, x, y, 9, 9, [135, 165, 225]);
+      items.push({ xPct: (x / w) * 100, yPct: (y / h) * 100, wPct: (9 / w) * 100, hPct: (9 / h) * 100 });
+    }
+  }
+  const baseSig = visionCore.computeRoiSignatureRgb(baseBuf, w, h, 'rgba');
+
+  // 1) Small 1-quadrant item hover tooltip -> MUST return hover-hold (never hide!)
+  smallHoverBuf.set(baseBuf);
+  paintRect(smallHoverBuf, 10, 12, 18, 16, [28, 30, 38]);
+  const smallSig = visionCore.computeRoiSignatureRgb(smallHoverBuf, w, h, 'rgba');
+  const smallCmp = visionCore.compareRoiSignatures(smallSig, baseSig);
+  const smallSlots = visionCore.haveOverlaidSlotsChanged(smallHoverBuf, w, h, 'rgba', baseBuf, items, 'rgba', w, h);
+  const smallDelta = visionCore.evaluateStashWatchDelta({
+    cmpPost: smallCmp,
+    cmpPre: smallCmp,
+    slotCheck: smallSlots,
+    committedItemCount: items.length,
+  });
+  assert.equal(smallDelta.action, 'hover-hold', `Small hover tooltip must hold overlay persistently (got ${JSON.stringify(smallDelta)})`);
+
+  // 2) Tall 6-mod PoE2 Rare/Tablet hover tooltip covering center across 2-3 quadrants (leaving header & outer border intact)
+  tallHoverBuf.set(baseBuf);
+  paintRect(tallHoverBuf, 16, 12, 26, 36, [34, 30, 26]);
+  paintRect(tallHoverBuf, 18, 14, 22, 4, [155, 125, 70]);
+  const tallSig = visionCore.computeRoiSignatureRgb(tallHoverBuf, w, h, 'rgba');
+  const tallCmp = visionCore.compareRoiSignatures(tallSig, baseSig);
+  const tallSlots = visionCore.haveOverlaidSlotsChanged(tallHoverBuf, w, h, 'rgba', baseBuf, items, 'rgba', w, h);
+  const tallDelta = visionCore.evaluateStashWatchDelta({
+    cmpPost: tallCmp,
+    cmpPre: tallCmp,
+    slotCheck: tallSlots,
+    committedItemCount: items.length,
+  });
+  assert.equal(tallCmp.isTabSwitch, false, `Tall center PoE2 tooltip must NOT trip isTabSwitch (got ${JSON.stringify(tallCmp)})`);
+  assert.equal(tallDelta.action, 'hover-hold', `Tall 6-mod tooltip must hold Stash overlay persistently (got ${JSON.stringify(tallDelta)})`);
+
+  // 3) Real Stash tab switch (new sub-tab header bar + different item layout across all 4 quadrants)
+  paintRect(switchedTabBuf, 4, 2, 56, 6, [130, 100, 62]);
+  for (let col = 0; col < 4; col++) {
+    paintRect(switchedTabBuf, 5 + col * 14, 22, 10, 10, [110, 48, 52]);
+  }
+  const tabSig = visionCore.computeRoiSignatureRgb(switchedTabBuf, w, h, 'rgba');
+  const tabCmp = visionCore.compareRoiSignatures(tabSig, baseSig);
+  const tabSlots = visionCore.haveOverlaidSlotsChanged(switchedTabBuf, w, h, 'rgba', baseBuf, items, 'rgba', w, h);
+  const tabDelta = visionCore.evaluateStashWatchDelta({
+    cmpPost: tabCmp,
+    cmpPre: tabCmp,
+    slotCheck: tabSlots,
+    committedItemCount: items.length,
+  });
+  assert.equal(tabDelta.action, 'tab-switch', `Switching Stash tabs must trigger tab-switch rescan (got ${JSON.stringify(tabDelta)})`);
+
+  // 4) Unchanged steady frame -> steady
+  const steadyCmp = visionCore.compareRoiSignatures(baseSig, baseSig);
+  const steadySlots = visionCore.haveOverlaidSlotsChanged(baseBuf, w, h, 'rgba', baseBuf, items, 'rgba', w, h);
+  const steadyDelta = visionCore.evaluateStashWatchDelta({
+    cmpPost: steadyCmp,
+    cmpPre: steadyCmp,
+    slotCheck: steadySlots,
+    committedItemCount: items.length,
+  });
+  assert.equal(steadyDelta.action, 'steady');
+});
+
+test('visionCore v2.24.0: verifyRitualPanelFromRgba rejects Stash edge overlap bleed-over while accepting real Ritual panels', () => {
+  const w = 480;
+  const h = 440;
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  // Dark hideout background with subtle stone/UI frame lines along the left overlap edge
+  for (let i = 0; i < w * h * 4; i += 4) {
+    rgba[i] = 10; rgba[i + 1] = 11; rgba[i + 2] = 14; rgba[i + 3] = 255;
+  }
+  // Draw crisp 2D UI border lines so measureStashUiGeometry passes
+  for (let x = 8; x < w - 8; x++) {
+    for (const y of [8, 10, 40, h - 10, h - 8]) {
+      const k = (y * w + x) * 4;
+      rgba[k] = 75; rgba[k + 1] = 62; rgba[k + 2] = 44; rgba[k + 3] = 255;
+    }
+  }
+  for (let y = 8; y < h - 8; y++) {
+    for (const x of [8, 10, 62, w - 10, w - 8]) {
+      const k = (y * w + x) * 4;
+      rgba[k] = 75; rgba[k + 1] = 62; rgba[k + 2] = 44; rgba[k + 3] = 255;
+    }
+  }
+  const paintIndigoSlot = (x0, y0, sw, sh, isCrimson = false) => {
+    for (let y = y0; y < y0 + sh; y++) {
+      for (let x = x0; x < x0 + sw; x++) {
+        const k = (y * w + x) * 4;
+        const inset = Math.min(x - x0, x0 + sw - 1 - x, y - y0, y0 + sh - 1 - y);
+        if (inset >= 10) {
+          rgba[k] = 195; rgba[k + 1] = 165; rgba[k + 2] = 115;
+        } else if (isCrimson) {
+          rgba[k] = 56; rgba[k + 1] = 10; rgba[k + 2] = 12;
+        } else {
+          rgba[k] = 10; rgba[k + 1] = 16; rgba[k + 2] = 54;
+        }
+        rgba[k + 3] = 255;
+      }
+    }
+  };
+
+  // Paint 2 plain indigo Stash slots bleeding into the left 12% overlap strip (like 94px / 804px overlap!)
+  paintIndigoSlot(12, 80, 46, 46, false);
+  paintIndigoSlot(12, 134, 46, 46, false);
+
+  // 1) With explicit stashOverlapNorm (0..0.14 on left edge): MUST reject as all-slots-inside-stash-overlap!
+  const verWithOverlap = visionCore.verifyRitualPanelFromRgba(rgba, w, h, {
+    stashOverlapNorm: { x0: 0, y0: 0, x1: 0.14, y1: 1 },
+  });
+  assert.equal(verWithOverlap.isRealRitual, false, `Stash bleed-over inside overlap must be rejected (got ${JSON.stringify(verWithOverlap)})`);
+  assert.equal(verWithOverlap.reason, 'all-slots-inside-stash-overlap');
+
+  // 2) Even WITHOUT stashOverlapNorm, plain indigo slots confined exclusively to outer 28% edge strip MUST be rejected!
+  const verEdgeStrip = visionCore.verifyRitualPanelFromRgba(rgba, w, h);
+  assert.equal(verEdgeStrip.isRealRitual, false, `Plain indigo slots confined to outer edge strip must be rejected (got ${JSON.stringify(verEdgeStrip)})`);
+  assert.equal(verEdgeStrip.reason, 'stash-edge-overlap-strip');
+
+  // 3) Once real Ritual slots exist outside the overlap strip (e.g. crimson unaffordable slot in center): MUST pass!
+  paintIndigoSlot(180, 120, 48, 48, true);
+  const verRealRitual = visionCore.verifyRitualPanelFromRgba(rgba, w, h, {
+    stashOverlapNorm: { x0: 0, y0: 0, x1: 0.14, y1: 1 },
+  });
+  assert.equal(verRealRitual.isRealRitual, true, `Real Ritual panel with crimson slot outside overlap must pass (got ${JSON.stringify(verRealRitual)})`);
+});
+
+test('v2.24.0 scanner.html architecture invariants: persistent Stash hover + unconditional Stash-over-Ritual mutual exclusion', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const scannerHtml = fs.readFileSync(path.join(__dirname, '..', 'src', 'scanner.html'), 'utf8');
+
+  // 1) Stash watch must delegate to evaluateStashWatchDelta and NEVER call triggerInstantHide inside if (likelyHoverTooltip)
+  assert.equal(/vc\.evaluateStashWatchDelta\(/.test(scannerHtml), true);
+  const hoverBranchMatch = scannerHtml.match(/if \(likelyHoverTooltip\)\s*\{([\s\S]*?)\}\s*else if/);
+  assert.ok(hoverBranchMatch, 'scanner.html must have an if (likelyHoverTooltip) branch');
+  assert.equal(
+    /triggerInstantHide|runFullResScan/.test(hoverBranchMatch[1]),
+    false,
+    'if (likelyHoverTooltip) must NEVER hide the Stash overlay or trigger a tooltip-occluded rescan'
+  );
+
+  // 2) Ritual watch must unconditionally suppress Ritual whenever reportedStashOpen is true (no 25% area or >=2 item loophole!)
+  assert.equal(/if \(reportedStashOpen\)\s*\{[\s\S]{0,520}return;/.test(scannerHtml), true);
+  assert.equal(/function getRoiOverlapInTarget\(/.test(scannerHtml), true);
+  assert.equal(/stashOverlapNorm/.test(scannerHtml), true);
+  assert.equal(
+    /const requiredOpenTicks = watchMode === 'track-processor' \? 3 : 2;[\s\S]{0,80}ritualOpenConfirmTicks/.test(scannerHtml),
+    true,
+    'Ritual open confirmation must require 3 ticks (matching Stash) to eliminate open race conditions'
+  );
+});
+
 
