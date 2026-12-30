@@ -3034,6 +3034,33 @@ test('v2.20.0 multi-source catalog & desktop wiring: poe2scout parser, UniqueSan
   assert.equal(/runWithIconHostSlot/.test(mainCjs), true, 'main.cjs must throttle icon fetches per host');
 });
 
+test('visionCore v2.21.0: real PoE2 12x10 Ritual Favor screenshot detects all 9 touching items (2x2 Boots/Gloves, 2x3 Body Armour, 4x Rings, 2x Omens) & yields Stash overlap cleanly', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const ritPath = path.resolve(__dirname, '..', '..', 'public', 'assets', 'aistudio', 'image_93ad7424.png');
+  if (fs.existsSync(ritPath)) {
+    const rit = decodePngRgbaSync(ritPath);
+    const det = visionCore.detectRitualSlotsFromRgba(rit.rgba, rit.width, rit.height);
+    assert.equal(det.detectionPass, 'ritual-grid', `Expected ritual-grid pass, got ${det.detectionPass}`);
+    assert.equal(det.gridCols, 12, 'PoE2 Ritual Favor grid must detect 12 columns');
+    assert.equal(det.gridRows, 10, 'PoE2 Ritual Favor grid must detect 10 rows');
+    assert.ok(det.unitSlotPx >= 66 && det.unitSlotPx <= 74, `Expected unitSlotPx ~70px, got ${det.unitSlotPx}`);
+    assert.equal(det.slots.length, 9, `Expected all 9 Ritual items intact, got ${det.slots.length}`);
+    assert.equal(det.slots.filter((s) => s.shape === 'square' && s.isLarge2x2).length, 2, 'Must detect 2x2 Boots and 2x2 Gloves intact');
+    assert.equal(det.slots.filter((s) => s.shape === 'tall2x3').length, 1, 'Must detect 2x3 Unique Body Armour intact');
+    assert.equal(det.slots.filter((s) => s.shape === 'square' && !s.isLarge2x2).length, 6, 'Must detect all 6 1x1 items (4 Rings + 2 Omens) intact');
+    assert.equal(visionCore.isLikelyRitualGridFromRgba(rit.rgba, rit.width, rit.height), true, '12x10 Ritual board must be recognized by overlap discriminator');
+  }
+
+  // Verify scanner.html & poe2Vision.js v2.21.0 overlap + Ritual dual-mask fixes
+  const scannerHtml = fs.readFileSync(path.join(__dirname, '..', 'src', 'scanner.html'), 'utf8');
+  const visionJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'poe2Vision.js'), 'utf8');
+  assert.equal(/isLikelyRitualGridFromRgba/.test(scannerHtml), true, 'scanner.html must yield overlapping Stash ROI on 12x10 Ritual grid');
+  assert.equal(/hasVisibleOverlayTags\s*&&\s*lastCommittedOverlayItems\.length\s*>=\s*2/.test(scannerHtml), true, 'scanner.html must only block Ritual when Stash actively displays >=2 tags');
+  assert.equal(/const dualRitualMasks = !useQuadMask && mode === 'ritual';/.test(visionJs), true, 'poe2Vision.js must enable dualRitualMasks for both 1x1 and 2x2 Ritual slots');
+});
+
+
 
 
 

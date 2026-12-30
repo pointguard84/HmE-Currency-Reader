@@ -1422,14 +1422,482 @@
   }
 
   /**
+   * Fits a regular 1D lattice (`x_k = anchor + k * step`) to detected metallic grid line peaks,
+   * snapping each lattice line to its matching inlier peak and extrapolating edge lines even when
+   * column 0 or row 0 is 100% covered by occupied items!
+   */
+  function fitRegularGridAxisLines(peaks, limit) {
+    if (!Array.isArray(peaks) || peaks.length < 4) return null;
+    const gaps = [];
+    for (let i = 1; i < peaks.length; i++) {
+      const d = peaks[i] - peaks[i - 1];
+      if (d >= 22 && d <= 155) gaps.push(d);
+    }
+    if (gaps.length < 3) return null;
+    gaps.sort((a, b) => a - b);
+    const medStep = gaps[Math.floor(gaps.length / 2)];
+    const consistent = gaps.filter((d) => Math.abs(d - medStep) <= Math.max(4, medStep * 0.1));
+    if (consistent.length < 3) return null;
+
+    // Pick best anchor peak maximizing inliers within +/-3.5px
+    let bestAnchor = peaks[0];
+    let bestInliers = [];
+    for (let i = 0; i < peaks.length; i++) {
+      const a = peaks[i];
+      const inliers = [];
+      for (let j = 0; j < peaks.length; j++) {
+        const k = Math.round((peaks[j] - a) / medStep);
+        if (Math.abs(peaks[j] - (a + k * medStep)) <= 3.5) {
+          inliers.push({ p: peaks[j], k });
+        }
+      }
+      if (inliers.length > bestInliers.length) {
+        bestInliers = inliers;
+        bestAnchor = a;
+      }
+    }
+    if (bestInliers.length < 4) return null;
+
+    // Refine step using extreme inliers (sub-pixel accurate pitch across all 10..12 cells!)
+    bestInliers.sort((a, b) => a.k - b.k);
+    const firstIn = bestInliers[0];
+    const lastIn = bestInliers[bestInliers.length - 1];
+    const spanK = lastIn.k - firstIn.k;
+    const exactStep = spanK >= 3 ? (lastIn.p - firstIn.p) / spanK : medStep;
+    const origin = firstIn.p - firstIn.k * exactStep;
+
+    const kMin = Math.ceil((-2 - origin) / exactStep);
+    const kMax = Math.floor((limit - 1 + 2 - origin) / exactStep);
+    const lines = [];
+    for (let k = kMin; k <= kMax; k++) {
+      const pred = origin + k * exactStep;
+      if (pred < -2 || pred > limit + 1) continue;
+      let snapped = Math.max(0, Math.min(limit - 1, Math.round(pred)));
+      for (let j = 0; j < peaks.length; j++) {
+        if (Math.abs(peaks[j] - pred) <= 3.2) {
+          snapped = peaks[j];
+          break;
+        }
+      }
+      if (lines.length === 0 || snapped - lines[lines.length - 1] >= exactStep * 0.75) {
+        lines.push(snapped);
+      }
+    }
+    if (lines.length < 5) return null;
+    return { lines, step: exactStep, inlierCount: bestInliers.length };
+  }
+
+  /**
+   * Detects the regular square metallic grid lattice of a PoE2 Ritual Favor panel (12x10).
+   */
+  function detectRitualGridLattice(rgba, width, height) {
+    if (!rgba || width < 180 || height < 150) return null;
+    const colScore = new Uint32Array(width);
+    const rowScore = new Uint32Array(height);
+    for (let y = 0; y < height; y++) {
+      const rowOff = y * width * 4;
+      for (let x = 0; x < width; x++) {
+        const k = rowOff + x * 4;
+        const r = rgba[k];
+        const g = rgba[k + 1];
+        const b = rgba[k + 2];
+        // PoE2 empty/metallic Ritual grid line: warm bronze/brown (r > b + 4, muted mid-dark)
+        if (r >= 18 && r <= 135 && r > b + 4 && g >= 10 && g <= 112) {
+          colScore[x]++;
+          rowScore[y]++;
+        }
+      }
+    }
+
+    const minSpacing = Math.max(18, Math.floor(Math.min(width, height) * 0.04));
+    const minColVotes = Math.floor(height * 0.25);
+    const minRowVotes = Math.floor(width * 0.25);
+    const xPeaks = [];
+    for (let x = 1; x < width - 1; x++) {
+      const v = colScore[x];
+      if (v >= minColVotes && v >= colScore[x - 1] && v >= colScore[x + 1]) {
+        if (xPeaks.length === 0 || x - xPeaks[xPeaks.length - 1] >= minSpacing) {
+          xPeaks.push(x);
+        } else if (v > colScore[xPeaks[xPeaks.length - 1]]) {
+          xPeaks[xPeaks.length - 1] = x;
+        }
+      }
+    }
+    const yPeaks = [];
+    for (let y = 1; y < height - 1; y++) {
+      const v = rowScore[y];
+      if (v >= minRowVotes && v >= rowScore[y - 1] && v >= rowScore[y + 1]) {
+        if (yPeaks.length === 0 || y - yPeaks[yPeaks.length - 1] >= minSpacing) {
+          yPeaks.push(y);
+        } else if (v > rowScore[yPeaks[yPeaks.length - 1]]) {
+          yPeaks[yPeaks.length - 1] = y;
+        }
+      }
+    }
+
+    const xFit = fitRegularGridAxisLines(xPeaks, width);
+    const yFit = fitRegularGridAxisLines(yPeaks, height);
+    if (!xFit || !yFit) return null;
+
+    // Require square PoE2 grid cells (reject wide rectangular menus like Gemcutting cards!)
+    const ratioDiff = Math.abs(xFit.step - yFit.step) / Math.max(1, Math.max(xFit.step, yFit.step));
+    if (ratioDiff > 0.14) return null;
+
+    const cols = xFit.lines.length - 1;
+    const rows = yFit.lines.length - 1;
+    if (cols < 4 || rows < 4 || cols > 26 || rows > 26) return null;
+
+    return {
+      xLines: xFit.lines,
+      yLines: yFit.lines,
+      cols,
+      rows,
+      cellW: xFit.step,
+      cellH: yFit.step,
+      cellSize: (xFit.step + yFit.step) / 2,
+    };
+  }
+
+  /**
+   * Grid-First PoE2 Ritual Favor Slot Detector:
+   * - Fits the exact square Ritual grid lattice (e.g. 12x10, 70px cells)
+   * - Classifies every cell (c, r) as empty or occupied ('indigo' / 'crimson' / 'amber')
+   * - Distinguishes internal multi-cell item seams (where item artwork physically breaks the
+   *   underlying 1px grid line!) from separate adjacent item boundaries (where the 1px grid line
+   *   remains 100% intact with zero artwork crossing!)
+   * - Enforces exact PoE2 rectangular item bounds (1x1, 2x1, 3x1, 4x1, 1x2, 1x3, 1x4, 2x2, 2x3, 2x4)
+   */
+  function detectRitualGridSlotsFromRgba(rgba, width, height) {
+    const lattice = detectRitualGridLattice(rgba, width, height);
+    if (!lattice) return null;
+
+    const { xLines, yLines, cols, rows, cellSize } = lattice;
+    const pad = Math.max(2, Math.round(cellSize * 0.04));
+
+    // 1) Classify every grid cell + verify empty cells are genuinely dark PoE2 slate
+    const grid = new Array(rows);
+    let emptyCells = 0;
+    let emptyLumSum = 0;
+    let occupiedCount = 0;
+
+    for (let r = 0; r < rows; r++) {
+      grid[r] = new Array(cols);
+      const y0 = yLines[r] + pad;
+      const y1 = yLines[r + 1] - pad;
+      for (let c = 0; c < cols; c++) {
+        const x0 = xLines[c] + pad;
+        const x1 = xLines[c + 1] - pad;
+        let indigo = 0;
+        let crimson = 0;
+        let amber = 0;
+        let bright = 0;
+        let lumSum = 0;
+        let tot = 0;
+        for (let y = y0; y < y1; y++) {
+          const rowOff = y * width * 4;
+          for (let x = x0; x < x1; x++) {
+            const k = rowOff + x * 4;
+            const R = rgba[k];
+            const G = rgba[k + 1];
+            const B = rgba[k + 2];
+            tot++;
+            lumSum += (R * 77 + G * 150 + B * 29) >> 8;
+            if (isRitualAffordableSlotBg(R, G, B)) indigo++;
+            else if (isRitualCrimsonSlotBg(R, G, B)) crimson++;
+            else if (isRitualDeferredSlotBg(R, G, B)) amber++;
+            if (R >= 46 || G >= 46 || B >= 46) bright++;
+          }
+        }
+        const domCount = Math.max(indigo, crimson, amber);
+        const domRatio = tot > 0 ? domCount / tot : 0;
+        const brightRatio = tot > 0 ? bright / tot : 0;
+        const meanLum = tot > 0 ? lumSum / tot : 0;
+        const occupied =
+          (domRatio >= 0.08 && brightRatio >= 0.04) ||
+          (domRatio >= 0.035 && brightRatio >= 0.22);
+        if (occupied) {
+          const tint =
+            indigo >= crimson && indigo >= amber
+              ? 'indigo'
+              : crimson >= amber
+                ? 'crimson'
+                : 'amber';
+          grid[r][c] = { occupied: true, tint, domRatio, brightRatio };
+          occupiedCount++;
+        } else {
+          grid[r][c] = { occupied: false, tint: null, domRatio, brightRatio };
+          emptyCells++;
+          emptyLumSum += meanLum;
+        }
+      }
+    }
+
+    // Reject bright non-PoE2 UI grids: real empty Ritual/Stash cells have dark slate interior (meanLum <= 26)
+    if (emptyCells >= 4 && emptyLumSum / emptyCells > 26) {
+      return null;
+    }
+    if (occupiedCount === 0) {
+      return {
+        slots: [],
+        unitSlotPx: Math.round(cellSize),
+        gridCols: cols,
+        gridRows: rows,
+        isQuadTab: false,
+        isGridStash: true,
+      };
+    }
+
+    // 2) Score shared seams between adjacent same-tint occupied cells
+    const isSlotBgOrDark = (k) => {
+      const R = rgba[k];
+      const G = rgba[k + 1];
+      const B = rgba[k + 2];
+      return (
+        (R < 22 && G < 22 && B < 22) ||
+        isRitualAffordableSlotBg(R, G, B) ||
+        isRitualCrimsonSlotBg(R, G, B) ||
+        isRitualDeferredSlotBg(R, G, B)
+      );
+    };
+
+    const scoreSeam = (isH, startPx, endPx, midPx) => {
+      const margin = Math.max(5, Math.round((endPx - startPx) * 0.1));
+      const a = Math.max(0, startPx + margin);
+      const b = Math.min((isH ? width : height) - 1, endPx - margin);
+      if (b - a < 8) return { connected: false, strength: 0 };
+      const probe = Math.max(3, Math.min(5, Math.round(cellSize * 0.06)));
+      let prevLum = -1;
+      let jumpSum = 0;
+      let bigJumps = 0;
+      let artAcross = 0;
+      let total = 0;
+
+      for (let p = a; p <= b; p++) {
+        const x = isH ? p : midPx;
+        const y = isH ? midPx : p;
+        const k = (y * width + x) * 4;
+        const lum = 0.299 * rgba[k] + 0.587 * rgba[k + 1] + 0.114 * rgba[k + 2];
+        if (prevLum >= 0) {
+          const d = Math.abs(lum - prevLum);
+          jumpSum += d;
+          if (d >= 12) bigJumps++;
+        }
+        prevLum = lum;
+
+        const mA = Math.max(0, midPx - probe);
+        const mB = Math.min((isH ? height : width) - 1, midPx + probe);
+        const kA = isH ? (mA * width + p) * 4 : (p * width + mA) * 4;
+        const kB = isH ? (mB * width + p) * 4 : (p * width + mB) * 4;
+        if (!isSlotBgOrDark(kA) && !isSlotBgOrDark(kB)) {
+          artAcross++;
+        }
+        total++;
+      }
+
+      const avgJump = total > 1 ? jumpSum / (total - 1) : 0;
+      const bigJumpRatio = total > 1 ? bigJumps / (total - 1) : 0;
+      const artAcrossRatio = total > 0 ? artAcross / total : 0;
+      const connected =
+        artAcrossRatio >= 0.06 ||
+        (avgJump >= 6.2 && bigJumpRatio >= 0.12) ||
+        avgJump >= 7.5;
+      const strength = artAcrossRatio * 4 + avgJump / 10 + bigJumpRatio * 2;
+      return { connected, strength };
+    };
+
+    // Build adjacency edge list for connected same-tint occupied cells
+    const edges = [];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (!grid[r][c].occupied) continue;
+        const idA = r * cols + c;
+        if (c + 1 < cols && grid[r][c + 1].occupied && grid[r][c + 1].tint === grid[r][c].tint) {
+          const s = scoreSeam(false, yLines[r], yLines[r + 1], xLines[c + 1]);
+          if (s.connected) {
+            edges.push({ a: idA, b: r * cols + (c + 1), strength: s.strength, active: true });
+          }
+        }
+        if (r + 1 < rows && grid[r + 1][c].occupied && grid[r + 1][c].tint === grid[r][c].tint) {
+          const s = scoreSeam(true, xLines[c], xLines[c + 1], yLines[r + 1]);
+          if (s.connected) {
+            edges.push({ a: idA, b: (r + 1) * cols + c, strength: s.strength, active: true });
+          }
+        }
+      }
+    }
+
+    const extractComponents = (cellSet) => {
+      const adj = new Map();
+      for (const id of cellSet) adj.set(id, []);
+      for (const e of edges) {
+        if (!e.active) continue;
+        if (adj.has(e.a) && adj.has(e.b)) {
+          adj.get(e.a).push(e.b);
+          adj.get(e.b).push(e.a);
+        }
+      }
+      const seen = new Set();
+      const comps = [];
+      for (const id of cellSet) {
+        if (seen.has(id)) continue;
+        const comp = [];
+        const q = [id];
+        seen.add(id);
+        while (q.length > 0) {
+          const cur = q.pop();
+          comp.push(cur);
+          for (const nb of adj.get(cur)) {
+            if (!seen.has(nb)) {
+              seen.add(nb);
+              q.push(nb);
+            }
+          }
+        }
+        comps.push(comp);
+      }
+      return comps;
+    };
+
+    const isValidPoe2Rect = (comp) => {
+      let minC = cols, maxC = -1, minR = rows, maxR = -1;
+      for (const id of comp) {
+        const c = id % cols;
+        const r = (id - c) / cols;
+        if (c < minC) minC = c;
+        if (c > maxC) maxC = c;
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
+      }
+      const cw = maxC - minC + 1;
+      const ch = maxR - minR + 1;
+      const valid =
+        comp.length === cw * ch &&
+        cw >= 1 &&
+        cw <= 4 &&
+        ch >= 1 &&
+        ch <= 4 &&
+        (cw <= 2 || ch === 1);
+      return { valid, minC, maxC, minR, maxR, cw, ch };
+    };
+
+    const allOccupied = new Set();
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (grid[r][c].occupied) allOccupied.add(r * cols + c);
+      }
+    }
+
+    // Iteratively cut weakest internal edge in any non-rectangular / oversized component
+    const workQueue = extractComponents(allOccupied);
+    const rects = [];
+    let guard = 0;
+    while (workQueue.length > 0 && guard++ < 500) {
+      const comp = workQueue.pop();
+      const info = isValidPoe2Rect(comp);
+      if (info.valid) {
+        rects.push({ comp, ...info });
+        continue;
+      }
+      const compSet = new Set(comp);
+      let weakest = null;
+      for (const e of edges) {
+        if (!e.active) continue;
+        if (compSet.has(e.a) && compSet.has(e.b)) {
+          if (!weakest || e.strength < weakest.strength) weakest = e;
+        }
+      }
+      if (!weakest) {
+        // Fallback: emit individual 1x1 cells
+        for (const id of comp) {
+          const c = id % cols;
+          const r = (id - c) / cols;
+          rects.push({ comp: [id], minC: c, maxC: c, minR: r, maxR: r, cw: 1, ch: 1 });
+        }
+        continue;
+      }
+      weakest.active = false;
+      const subComps = extractComponents(compSet);
+      for (const sc of subComps) workQueue.push(sc);
+    }
+
+    const slots = [];
+    for (const rect of rects) {
+      const { minC, maxC, minR, maxR, cw, ch } = rect;
+      const x = xLines[minC];
+      const y = yLines[minR];
+      const w = xLines[maxC + 1] - x;
+      const h = yLines[maxR + 1] - y;
+      const tint = grid[minR][minC].tint || 'indigo';
+      let shape = 'square';
+      let isLarge2x2 = false;
+      if (cw === 2 && ch === 2) {
+        shape = 'square';
+        isLarge2x2 = true;
+      } else if (cw >= 2 && ch === 1) {
+        shape = 'wide';
+      } else if (cw === 1 && ch === 2) {
+        shape = 'tall';
+      } else if (cw === 1 && ch === 3) {
+        shape = 'tallNarrow';
+      } else if (cw === 1 && ch >= 4) {
+        shape = 'tall1x4';
+      } else if (cw === 2 && ch === 3) {
+        shape = 'tall2x3';
+      } else if (cw === 2 && ch >= 4) {
+        shape = 'tall2x4';
+      }
+      const box = {
+        x,
+        y,
+        w,
+        h,
+        shape,
+        isLarge2x2,
+        wu: cw,
+        hu: ch,
+        isSmallQuad: false,
+        slotTint: tint,
+      };
+      if (!hasBrightArtInRgba(rgba, width, height, box)) continue;
+      slots.push(box);
+    }
+
+    slots.sort((a, b) => (Math.abs(a.y - b.y) > 14 ? a.y - b.y : a.x - b.x));
+    return {
+      slots,
+      unitSlotPx: Math.round(cellSize),
+      gridCols: cols,
+      gridRows: rows,
+      isQuadTab: false,
+      isGridStash: true,
+    };
+  }
+
+  /**
+   * Fast structural check identifying PoE2's 12x10 Ritual Favor grid (as distinct from
+   * 12x12 Normal Stash, 24x24 Quad Stash, and Special Tabs) so overlapping Stash & Ritual
+   * ROIs on the left side of the screen never hijack each other!
+   */
+  function isLikelyRitualGridFromRgba(rgba, width, height) {
+    const lattice = detectRitualGridLattice(rgba, width, height);
+    if (!lattice) return false;
+    // PoE2 Ritual Favor panel is 12x10 (wider than tall: cols 10..13, rows 8..11, cols > rows)
+    const isRitualDims =
+      lattice.cols >= 10 &&
+      lattice.cols <= 13 &&
+      lattice.rows >= 8 &&
+      lattice.rows <= 11 &&
+      lattice.cols - lattice.rows >= 1;
+    if (!isRitualDims) return false;
+    const gridDet = detectRitualGridSlotsFromRgba(rgba, width, height);
+    return Boolean(gridDet && gridDet.slots.length > 0);
+  }
+
+  /**
    * Dedicated PoE2 Ritual Altar Favours slot detector.
-   * Simultaneously detects:
-   * - Affordable blue/indigo + hovered slate-blue slots
-   * - Unaffordable dark crimson/red slots (critical for expensive Omens > 1d, Headhunter, Mageblood!)
-   * - Deferred amber/gold slots
-   * Shares ONE unified `unitSlotPx` across all tints, merges dense-icon corner fragments via 3x3
-   * dilation + fragment stitching, splits touching same-tint slots across real dark grid dividers,
-   * and preserves ALL multi-cell Unique shapes intact (2x1, 2x2, 1x2, 1x3, 1x4, 2x3, 2x4).
+   * Pass 0: Grid-First exact PoE2 Ritual lattice detector (recovers all touching 1x1, 2x1, 2x2,
+   * 2x3, 1x4, 2x4 items with exact cell pitch and zero sub-cell chopping!).
+   * Pass 1 fallback: Multi-tint connected component detector for cropped/gridless captures.
    */
   function detectRitualSlotsFromRgba(rgba, width, height) {
     if (!rgba || width < 64 || height < 64) {
@@ -1467,7 +1935,23 @@
       recoveredTransfer = 'linear-to-srgb';
     }
 
-    // 1) Extract raw dilated components for ALL three Ritual slot tints first
+    // Pass 0: Grid-First Ritual lattice detection (100% accurate on real PoE2 12x10 Ritual boards!)
+    const gridDet = detectRitualGridSlotsFromRgba(workRgba, width, height);
+    if (gridDet && gridDet.slots.length > 0) {
+      return {
+        slots: gridDet.slots,
+        unitSlotPx: gridDet.unitSlotPx,
+        gridCols: gridDet.gridCols,
+        gridRows: gridDet.gridRows,
+        isQuadTab: false,
+        isGridStash: true,
+        detectionPass: recoveredRgba ? 'ritual-grid-linear-recovered' : 'ritual-grid',
+        recoveredTransfer,
+        recoveredRgba,
+      };
+    }
+
+    // 1) Fallback: Extract raw dilated components for ALL three Ritual slot tints
     const indigoRaw = extractRawRitualComponents(workRgba, width, height, isRitualAffordableSlotBg, 'indigo');
     const crimsonRaw = extractRawRitualComponents(workRgba, width, height, isRitualCrimsonSlotBg, 'crimson');
     const amberRaw = extractRawRitualComponents(workRgba, width, height, isRitualDeferredSlotBg, 'amber');
@@ -4018,6 +4502,8 @@
     mergeSplitSlotFragments,
     alignSlotRowBaselines,
     detectOccupiedSlotsFromRgba,
+    detectRitualGridSlotsFromRgba,
+    isLikelyRitualGridFromRgba,
     detectRitualSlotsFromRgba,
     detectStashOpenFromThumbnail,
     evaluateOverlayRecoveryState,

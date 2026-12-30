@@ -1,6 +1,6 @@
 'use strict';
 
-const POE_NINJA_USER_AGENT = 'ExileLens-PoE2-Desktop/2.20.0 (+https://poe.ninja/poe2)';
+const POE_NINJA_USER_AGENT = 'ExileLens-PoE2-Desktop/2.21.0 (+https://poe.ninja/poe2)';
 const POE2_SCOUT_API_BASE = 'https://api.poe2scout.com/poe2';
 const TRUSTED_ICON_HOSTS = new Set(['assets.poe.ninja', 'web.poecdn.com', 'poe.ninja']);
 const ALLOWED_LEAGUE_RE = /^[a-zA-Z0-9 _'-]{1,64}$/;

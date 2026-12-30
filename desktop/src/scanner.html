@@ -1049,9 +1049,15 @@
           return;
         }
         // Mutual exclusion: Stash and Ritual both open on the left side of PoE2.
-        // Never allow the Ritual watcher to fire on top of an already-verified open Stash Tab!
+        // Only suppress Ritual when Stash is actively displaying verified Stash item tags!
+        // Never block Ritual on a 0-item Stash claim (which previously hijacked Ritual opens!).
         const stashNorm = getNormalizedRoi(currentState);
-        if (reportedStashOpen && roisOverlap(stashNorm, ritualNorm)) {
+        if (
+          reportedStashOpen &&
+          hasVisibleOverlayTags &&
+          lastCommittedOverlayItems.length >= 2 &&
+          roisOverlap(stashNorm, ritualNorm)
+        ) {
           ritualPendingOpenSig = null;
           ritualOpenConfirmTicks = 0;
           if (reportedRitualOpen) {
@@ -1189,9 +1195,10 @@
             const matchedItems = Array.isArray(preResult?.items) ? preResult.items : [];
             const bestConf = matchedItems.reduce((mx, it) => Math.max(mx, Number(it?.confidence) || 0), 0);
             const detectedSlots = Number(ritualVer.slotsCount) || 0;
+            const isVerifiedRitualGrid = String(ritualVer.detection?.detectionPass || '').startsWith('ritual-grid');
             const hasRealMatch =
               matchedItems.length >= 2 ||
-              (matchedItems.length === 1 && (detectedSlots <= 3 || bestConf >= 0.74));
+              (matchedItems.length === 1 && (isVerifiedRitualGrid || detectedSlots <= 3 || bestConf >= 0.74));
             if (!hasRealMatch) {
               ritualRejectedOpenSig = curSig;
               ritualRejectedOpenAt = Date.now();
@@ -1385,6 +1392,11 @@
           if (!sample) return;
 
           let stashHandledEarly = Boolean(sample.unchangedFrame);
+          const ritualNormForOverlap = getNormalizedRitualRoi(currentState);
+          const stashOverlapsRitual = Boolean(ritualNormForOverlap && roisOverlap(norm, ritualNormForOverlap));
+          if (!stashHandledEarly && reportedRitualOpen && hasVisibleRitualTags && stashOverlapsRitual) {
+            stashHandledEarly = true;
+          }
           const openCheck = stashHandledEarly
             ? null
             : vc.detectStashOpenFromThumbnail(
@@ -1497,7 +1509,14 @@
                       stashHandledEarly = true;
                     } else {
                       const inspected = await decodeCaptureObject(cap);
-                      if (!inspected.verification?.isRealStash) {
+                      const isOverlapRitualGrid =
+                        stashOverlapsRitual &&
+                        inspected.rgba &&
+                        inspected.width > 0 &&
+                        inspected.height > 0 &&
+                        typeof vc.isLikelyRitualGridFromRgba === 'function' &&
+                        vc.isLikelyRitualGridFromRgba(inspected.rgba, inspected.width, inspected.height);
+                      if (!inspected.verification?.isRealStash || isOverlapRitualGrid) {
                         lastRejectedOpenSig = curSig;
                         lastRejectedOpenAt = Date.now();
                         stashHandledEarly = true;
@@ -1566,6 +1585,14 @@
                                 watchBuf: openWatchBuf,
                               },
                             });
+                            // If Stash ROI overlaps Ritual ROI and Stash found 0 items, yield cleanly
+                            // so watchRitualStep can immediately evaluate the open panel!
+                            if (stashOverlapsRitual && !hasVisibleOverlayTags && lastCommittedOverlayItems.length === 0) {
+                              reportedStashOpen = false;
+                              lastRejectedOpenSig = curSig;
+                              lastRejectedOpenAt = Date.now();
+                              await api.reportStashVisibility(false);
+                            }
                           }
                           stashHandledEarly = true;
                         }

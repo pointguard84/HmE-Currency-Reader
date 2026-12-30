@@ -799,10 +799,10 @@ window.ExileLensVision = (() => {
         slotCandidates.push({ box, recognized, quantity, top });
       } else {
         const useQuadMask = Boolean(box.isSmallQuad);
-        // In Ritual, score BOTH Full (clean unstacked icons) AND Std (protects against corner badges/stacks)
-        // on 1x1 slots so neither clean Omens/Uniques nor badged/stacked items ever lose score!
-        const dualRitualMasks = !useQuadMask && mode === 'ritual' && !box.isLarge2x2;
-        const useFullMask = !useQuadMask && mode === 'ritual' && (!isStackedSlot || box.isLarge2x2);
+        // In Ritual, score BOTH Full (clean unstacked icons) AND Std (protects against top-left '1' Omen digits
+        // and orange Unique corner brackets) on ALL square 1x1 & 2x2 slots!
+        const dualRitualMasks = !useQuadMask && mode === 'ritual';
+        const useFullMask = !useQuadMask && mode === 'ritual' && (!recognized.hasDigits || box.isLarge2x2);
         const mask = useQuadMask ? SQ_MASK_QUAD : useFullMask ? SQ_MASK_FULL : SQ_MASK_STD;
         const coords = useQuadMask ? SQ_COORDS_QUAD : useFullMask ? SQ_COORDS_FULL : SQ_COORDS_STD;
         const pads = box.isSmallQuad
