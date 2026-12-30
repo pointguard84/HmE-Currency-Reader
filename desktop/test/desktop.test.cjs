@@ -3348,6 +3348,8 @@ test('v2.23.0 UI clarity & architecture invariants: 3-tab Control Center, clean 
   assert.equal(/id="navTabStash"/.test(controlHtml), true);
   assert.equal(/id="navTabAreas"/.test(controlHtml), true);
   assert.equal(/id="navTabSettings"/.test(controlHtml), true);
+  assert.equal(/Truhenfenster wählen/.test(controlHtml), true);
+  assert.equal(/Ritualfenster wählen/.test(controlHtml), true);
   assert.equal(/ritual-grid/.test(controlHtml), true);
   assert.equal(/ritual-multi-tint/.test(controlHtml), true);
   assert.equal(/ritual-linear-srgb-recovered/.test(controlHtml), true);

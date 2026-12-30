@@ -105,7 +105,7 @@
     <div id="refGuides"></div>
     <div id="hint">
       <strong id="hintBrand">EXILELENS</strong>
-      <span id="hintCopy">Ziehe das Rechteck exakt über dein PoE2-Stash-Fenster (Special, Normal oder Quad) · ESC bricht ab</span>
+      <span id="hintCopy">Ziehe das Rechteck exakt über dein PoE2-Truhenfenster (Special, Normal oder Quad) · ESC bricht ab</span>
     </div>
     <div id="selection"><span id="dims"></span></div>
 
@@ -121,7 +121,7 @@
         document.body.classList.add('ritual');
         document.getElementById('hintBrand').textContent = 'EXILELENS · RITUAL';
         document.getElementById('hintCopy').textContent =
-          'Ziehe das Rechteck exakt über dein PoE2-Ritual-Fenster (Gunst / Angebote) · ESC bricht ab';
+          'Ziehe das Rechteck exakt über dein PoE2-Ritualfenster (Gunst / Angebote) · ESC bricht ab';
       }
 
       function renderReferenceGuides(state) {
@@ -131,8 +131,8 @@
         const vh = Math.max(1, window.innerHeight);
 
         const boxes = [
-          { box: state.config.roi, cls: 'stash', label: 'Aktueller Stash-ROI' },
-          { box: state.config.ritualRoi, cls: 'ritual', label: 'Aktueller Ritual-ROI' },
+          { box: state.config.roi, cls: 'stash', label: 'Aktuelles Truhenfenster' },
+          { box: state.config.ritualRoi, cls: 'ritual', label: 'Aktuelles Ritualfenster' },
         ];
         for (const item of boxes) {
           const b = item.box;

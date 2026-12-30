@@ -810,15 +810,15 @@
       <!-- VIEW 2: Bereiche & Overlay -->
       <section id="panelAreas" class="view-panel" role="tabpanel" aria-labelledby="navTabAreas">
         <div class="two-col-grid">
-          <!-- Left Surface: Stash ROI + Ritual ROI -->
+          <!-- Left Surface: Truhenfenster + Ritualfenster -->
           <div class="surface">
             <div class="surface-block">
               <div class="block-head">
-                <h2>1. Bereich · Stash-Fenster (ROI)</h2>
+                <h2>1. Bereich · Truhenfenster</h2>
                 <span>Special, Normal 12×12 &amp; Quad 24×24</span>
               </div>
               <div class="actions">
-                <button class="primary" id="roiBtn">ROI wählen</button>
+                <button class="primary" id="roiBtn">Truhenfenster wählen</button>
                 <button id="fileScanBtn">Test-Scan (Datei)</button>
               </div>
               <div class="roi-readout">
@@ -833,20 +833,20 @@
 
             <div class="surface-block">
               <div class="block-head">
-                <h2>2. Bereich · Ritual-Fenster (Gunst)</h2>
+                <h2>2. Bereich · Ritualfenster (Gunst)</h2>
                 <span>Uniques, Omens &amp; Chase-Items</span>
               </div>
               <div class="actions">
-                <button id="ritualRoiBtn">Ritual-ROI wählen</button>
+                <button id="ritualRoiBtn">Ritualfenster wählen</button>
                 <button id="ritualScanBtn" disabled>Ritual scannen</button>
                 <button class="danger" id="clearRitualRoiBtn" style="display:none;">Löschen</button>
               </div>
               <div class="ritual-meta" id="ritualRoiStatus">
-                Nicht konfiguriert — ziehe den 2. Bereich über dein PoE2 Ritual-Fenster.
+                Nicht konfiguriert — ziehe den 2. Bereich über dein PoE2 Ritualfenster.
               </div>
               <label class="check-label">
                 <input type="checkbox" id="ritualEnabledCheck" checked />
-                <span>Preise im Ritual-Fenster automatisch einblenden (zählt nicht ins Stash-Summary)</span>
+                <span>Preise im Ritualfenster automatisch einblenden (zählt nicht ins Stash-Summary)</span>
               </label>
             </div>
           </div>
@@ -904,7 +904,7 @@
                 <img id="diagThumb" class="diag-thumb" alt="Letzter Scan-Ausschnitt" />
                 <div class="diag-meta">
                   <div class="diag-line" id="diagLine1">Noch kein Live-Scan durchgeführt.</div>
-                  <div class="diag-line" id="diagLine2">Klicke „ROI wählen“ und danach „Scannen“, um den Bereich zu prüfen.</div>
+                  <div class="diag-line" id="diagLine2">Klicke „Truhenfenster wählen“ und danach „Scannen“, um den Bereich zu prüfen.</div>
                   <div class="diag-hint" id="diagHint">Tipp: PoE2 auf „Fenster (Vollbild)“ stellen — dieses Fenster wird beim Scannen automatisch kurz ausgeblendet.</div>
                 </div>
               </div>
@@ -1316,7 +1316,7 @@
         if (ritualStatusEl) {
           if (!ritualRoi) {
             ritualStatusEl.textContent =
-              'Nicht konfiguriert — ziehe den 2. Bereich über dein PoE2 Ritual-Fenster.';
+              'Nicht konfiguriert — ziehe den 2. Bereich über dein PoE2 Ritualfenster.';
           } else if (!ritualEnabled) {
             ritualStatusEl.textContent =
               `${ritualRoi.width} × ${ritualRoi.height} px (X ${ritualRoi.x} · Y ${ritualRoi.y}) · Pausiert`;
@@ -1404,8 +1404,8 @@
             diagHint.className = 'diag-hint warn';
             diagHint.textContent =
               (diag.detectedSlotsCount || 0) === 0
-                ? 'Keine PoE2-Item-Slots im Vorschaubild gesehen. Prüfe unter Einstellungen den Spiel-Monitor, ziehe den ROI direkt über das Grid und stelle PoE2 auf „Fenster (Vollbild)“.'
-                : `${diag.detectedSlotsCount} Slots erkannt, aber keine bekannten Items zugeordnet (${diag.templatesLoadedCount || 0} Icons). Prüfe ob der Ausschnitt genau den Stash oder das Ritual-Fenster zeigt.`;
+                ? 'Keine PoE2-Item-Slots im Vorschaubild gesehen. Prüfe unter Einstellungen den Spiel-Monitor, wähle das Truhenfenster direkt über das Grid und stelle PoE2 auf „Fenster (Vollbild)“.'
+                : `${diag.detectedSlotsCount} Slots erkannt, aber keine bekannten Items zugeordnet (${diag.templatesLoadedCount || 0} Icons). Prüfe ob der Ausschnitt genau das Truhen- oder Ritualfenster zeigt.`;
           } else {
             diagHint.className = 'diag-hint';
             const diagTabName = diag.tabLabel || diag.tabId || 'Stash';

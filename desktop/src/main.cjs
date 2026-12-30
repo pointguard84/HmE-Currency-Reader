@@ -1146,8 +1146,8 @@ function createSystemTray() {
     Menu.buildFromTemplate([
       { label: 'Steuerung öffnen', click: () => createControlWindow() },
       { label: `Top 15 Summary ein-/ausblenden (${config.hotkey})`, click: () => toggleSummaryWindow() },
-      { label: 'Erfassungsbereich (Stash ROI) wählen', click: () => openRoiSelectorWindow(undefined, 'stash') },
-      { label: 'Ritual-Bereich (2. ROI) wählen', click: () => openRoiSelectorWindow(undefined, 'ritual') },
+      { label: 'Truhenfenster wählen', click: () => openRoiSelectorWindow(undefined, 'stash') },
+      { label: 'Ritualfenster wählen', click: () => openRoiSelectorWindow(undefined, 'ritual') },
       { label: 'Bereich jetzt scannen', click: () => triggerManualLiveScan({ forceShowOverlay: true }) },
       { type: 'separator' },
       {
@@ -1802,7 +1802,7 @@ ipcMain.handle('exilelens:save-roi', (_evt, rect) => {
       ritualOpen = false;
       liveRitualItems = [];
       lastVerifiedRitualItems = [];
-      lastScanStatus = `Ritual-Bereich (2. ROI) gespeichert: ${normalizedBox.width} × ${normalizedBox.height} px.`;
+      lastScanStatus = `Ritualfenster gespeichert: ${normalizedBox.width} × ${normalizedBox.height} px.`;
       writeJsonSafe(paths.config, config);
       syncOverlayWindowBounds();
       if (scannerWin && !scannerWin.isDestroyed()) {
@@ -1833,7 +1833,7 @@ ipcMain.handle('exilelens:clear-ritual-roi', () => {
   ritualCaptureMuted = false;
   liveRitualItems = [];
   lastVerifiedRitualItems = [];
-  lastScanStatus = 'Ritual-Bereich (2. ROI) entfernt.';
+  lastScanStatus = 'Ritualfenster entfernt.';
   writeJsonSafe(paths.config, config);
   if (overlayWin && !overlayWin.isDestroyed()) {
     overlayWin.webContents.send('exilelens:instant-hide', 'ritual');

@@ -654,7 +654,7 @@ export default function App() {
                 <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#5EC28E]" />
                 <span>
                   <strong className="text-[#EAE4D8]">Cache bleibt erhalten:</strong> gespeicherte
-                  Tabs, Preise, ROI &amp; Summary-Position liegen getrennt in{' '}
+                  Tabs, Preise, Fensterbereiche &amp; Summary-Position liegen getrennt in{' '}
                   <code className="font-mono text-[#CFD5E2]">%APPDATA%</code>.
                 </span>
               </li>
