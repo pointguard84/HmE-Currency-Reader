@@ -1,6 +1,6 @@
 {
   "name": "exilelens-poe2-overlay",
-  "version": "2.21.0",
+  "version": "2.22.0",
   "description": "Path of Exile 2 Native Windows Desktop Overlay (optionales Top 15 Summary per Button/Hotkey, 20 FPS Zero-Ghost Tab- & Stash-Close-Erkennung, Zero-PNG BGRA Capture, native PoE2 Fontin Stack-Zahlenerkennung, Auto-Updater).",
   "main": "src/boot.cjs",
   "scripts": {

@@ -1613,8 +1613,9 @@
         const brightRatio = tot > 0 ? bright / tot : 0;
         const meanLum = tot > 0 ? lumSum / tot : 0;
         const occupied =
-          (domRatio >= 0.08 && brightRatio >= 0.04) ||
-          (domRatio >= 0.035 && brightRatio >= 0.22);
+          domRatio >= 0.22 ||
+          (domRatio >= 0.06 && brightRatio >= 0.03) ||
+          (domRatio >= 0.025 && brightRatio >= 0.18);
         if (occupied) {
           const tint =
             indigo >= crimson && indigo >= amber
@@ -1622,10 +1623,11 @@
               : crimson >= amber
                 ? 'crimson'
                 : 'amber';
-          grid[r][c] = { occupied: true, tint, domRatio, brightRatio };
+          const isPureTintCorner = domRatio >= 0.22 && brightRatio < 0.05;
+          grid[r][c] = { occupied: true, tint, domRatio, brightRatio, isPureTintCorner };
           occupiedCount++;
         } else {
-          grid[r][c] = { occupied: false, tint: null, domRatio, brightRatio };
+          grid[r][c] = { occupied: false, tint: null, domRatio, brightRatio, isPureTintCorner: false };
           emptyCells++;
           emptyLumSum += meanLum;
         }
@@ -1707,20 +1709,64 @@
 
     // Build adjacency edge list for connected same-tint occupied cells
     const edges = [];
+    const hasTintAcrossSeam = (isH, startPx, endPx, midPx) => {
+      const margin = Math.max(5, Math.round((endPx - startPx) * 0.12));
+      const a = Math.max(0, startPx + margin);
+      const b = Math.min((isH ? width : height) - 1, endPx - margin);
+      if (b - a < 8) return false;
+      let tinted = 0;
+      let tot = 0;
+      for (let p = a; p <= b; p += 2) {
+        const x = isH ? p : midPx;
+        const y = isH ? midPx : p;
+        const k = (y * width + x) * 4;
+        const R = rgba[k];
+        const G = rgba[k + 1];
+        const B = rgba[k + 2];
+        if (
+          isRitualAffordableSlotBg(R, G, B) ||
+          isRitualCrimsonSlotBg(R, G, B) ||
+          isRitualDeferredSlotBg(R, G, B)
+        ) {
+          tinted++;
+        }
+        tot++;
+      }
+      return tot > 0 && tinted / tot >= 0.45;
+    };
+
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         if (!grid[r][c].occupied) continue;
         const idA = r * cols + c;
         if (c + 1 < cols && grid[r][c + 1].occupied && grid[r][c + 1].tint === grid[r][c].tint) {
           const s = scoreSeam(false, yLines[r], yLines[r + 1], xLines[c + 1]);
-          if (s.connected) {
-            edges.push({ a: idA, b: r * cols + (c + 1), strength: s.strength, active: true });
+          const cornerBridge =
+            !s.connected &&
+            (grid[r][c].isPureTintCorner || grid[r][c + 1].isPureTintCorner) &&
+            hasTintAcrossSeam(false, yLines[r], yLines[r + 1], xLines[c + 1]);
+          if (s.connected || cornerBridge) {
+            edges.push({
+              a: idA,
+              b: r * cols + (c + 1),
+              strength: s.connected ? s.strength : 0.35,
+              active: true,
+            });
           }
         }
         if (r + 1 < rows && grid[r + 1][c].occupied && grid[r + 1][c].tint === grid[r][c].tint) {
           const s = scoreSeam(true, xLines[c], xLines[c + 1], yLines[r + 1]);
-          if (s.connected) {
-            edges.push({ a: idA, b: (r + 1) * cols + c, strength: s.strength, active: true });
+          const cornerBridge =
+            !s.connected &&
+            (grid[r][c].isPureTintCorner || grid[r + 1][c].isPureTintCorner) &&
+            hasTintAcrossSeam(true, xLines[c], xLines[c + 1], yLines[r + 1]);
+          if (s.connected || cornerBridge) {
+            edges.push({
+              a: idA,
+              b: (r + 1) * cols + c,
+              strength: s.connected ? s.strength : 0.35,
+              active: true,
+            });
           }
         }
       }
@@ -4225,6 +4271,7 @@
     const isTintedRitualSlot = isRitual && (params?.slotTint === 'crimson' || params?.slotTint === 'amber');
     const isRitualOmen = Boolean(params?.isRitualOmen);
     const isMultiCellUnique = Boolean(params?.isMultiCellUnique);
+    const isRitualUnique = Boolean(params?.isRitualUnique || isMultiCellUnique);
 
     if (!colorCompatible) {
       return { accepted: false, reason: 'color-mismatch' };
@@ -4232,13 +4279,13 @@
 
     if (isRitual) {
       const tintSlack = isTintedRitualSlot ? 0.032 : 0;
-      if (isMultiCellUnique) {
-        if (fgScore < 0.44 - tintSlack || fullScore < 0.43 - tintSlack || gradScore < 0.27) {
+      if (isRitualUnique) {
+        if (fgScore < 0.43 - tintSlack || fullScore < 0.42 - tintSlack || gradScore < 0.26) {
           return { accepted: false, reason: 'low-ritual-unique-component' };
         }
         const ok =
-          rawScore >= 0.55 - tintSlack ||
-          (rawScore >= 0.49 - tintSlack && (rawMargin >= 0.04 || sameCategoryRunnerUp) && gradScore >= 0.31);
+          rawScore >= 0.54 - tintSlack ||
+          (rawScore >= 0.48 - tintSlack && (rawMargin >= 0.035 || sameCategoryRunnerUp) && gradScore >= 0.30);
         return { accepted: ok, reason: ok ? 'ok-ritual-unique' : 'low-ritual-unique-score' };
       }
       if (isRitualOmen) {
@@ -4389,6 +4436,15 @@
     }
 
     const tabChanged = Boolean(cmpPost?.isTabSwitch && cmpPre?.isTabSwitch);
+    const isLocalizedTooltip = Boolean(
+      !tabChanged &&
+        (cmpPost?.changedQuadrants || 0) <= 2 &&
+        (slotCheck?.isLocalizedCluster || cmpPost?.isTooltipLikely)
+    );
+    if (isLocalizedTooltip) {
+      return { action: 'hover-tooltip', reason: 'localized-ritual-tooltip' };
+    }
+
     const interiorReroll = Boolean(
       ((cmpPost?.changedCells || 0) >= 16 &&
         (cmpPost?.changedQuadrants || 0) >= 2 &&

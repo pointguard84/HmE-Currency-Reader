@@ -14,34 +14,6 @@
         user-select: none;
         font-family: "JetBrains Mono", Consolas, monospace;
       }
-      @keyframes chasePulse {
-        0%, 100% {
-          box-shadow:
-            0 0 0 1px rgba(255, 224, 122, 0.96),
-            0 0 12px rgba(255, 114, 46, 0.85),
-            inset 0 0 10px rgba(255, 196, 66, 0.34);
-        }
-        50% {
-          box-shadow:
-            0 0 0 2px rgba(255, 240, 168, 1),
-            0 0 20px rgba(255, 82, 42, 0.98),
-            inset 0 0 14px rgba(255, 214, 92, 0.50);
-        }
-      }
-      @keyframes omenPulse {
-        0%, 100% {
-          box-shadow:
-            0 0 0 1px rgba(224, 168, 255, 0.92),
-            0 0 10px rgba(176, 86, 255, 0.72),
-            inset 0 0 9px rgba(196, 120, 255, 0.26);
-        }
-        50% {
-          box-shadow:
-            0 0 0 1.5px rgba(244, 212, 255, 1),
-            0 0 16px rgba(192, 102, 255, 0.92),
-            inset 0 0 12px rgba(222, 168, 255, 0.42);
-        }
-      }
       .slot-callout {
         position: fixed;
         pointer-events: none;
@@ -51,13 +23,19 @@
       .slot-callout.chase-belt {
         border: 2px solid #ffd86b;
         background: linear-gradient(180deg, rgba(168, 36, 14, 0.22) 0%, rgba(168, 92, 14, 0.12) 55%, rgba(62, 14, 8, 0.28) 100%);
-        animation: chasePulse 1.4s ease-in-out infinite;
+        box-shadow:
+          0 0 0 1px rgba(255, 232, 144, 0.98),
+          0 0 14px rgba(255, 98, 42, 0.90),
+          inset 0 0 11px rgba(255, 204, 78, 0.38);
         z-index: 8;
       }
       .slot-callout.expensive-omen {
         border: 2px solid #d79bff;
         background: linear-gradient(180deg, rgba(108, 28, 164, 0.22) 0%, rgba(56, 16, 98, 0.10) 55%, rgba(44, 12, 74, 0.28) 100%);
-        animation: omenPulse 1.9s ease-in-out infinite;
+        box-shadow:
+          0 0 0 1px rgba(236, 188, 255, 0.96),
+          0 0 12px rgba(182, 92, 255, 0.82),
+          inset 0 0 10px rgba(208, 138, 255, 0.32);
         z-index: 6;
       }
       .callout-banner {
@@ -171,7 +149,7 @@
     <script src="./visionCore.cjs"></script>
     <script>
       /**
-       * 100% pure lightweight click-through dual-zone overlay renderer (v2.21.0).
+       * 100% pure lightweight click-through dual-zone overlay renderer (v2.22.0).
        * Renders Stash (#slots) and optional 2nd Ritual ROI (#ritual-slots) independently
        * with unmistakable mythic callouts for Headhunter, Mageblood & expensive Omens (>= 1d),
        * zero screen capture, zero canvas work, zero mouse events, and zero ROI border frame.

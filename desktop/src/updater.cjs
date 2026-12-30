@@ -16,7 +16,7 @@ const ALLOWED_UPDATE_HOSTS = new Set([
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
 ]);
-const UPDATER_UA = 'ExileLens-PoE2-Desktop/2.21.0';
+const UPDATER_UA = 'ExileLens-PoE2-Desktop/2.22.0';
 
 /**
  * Strictly validates a GitHub "owner/repo" slug and branch name to prevent
@@ -186,7 +186,7 @@ async function checkForBranchCommitUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.21.0',
+  currentVersion = '2.22.0',
   mode = 'zip',
   fetchImpl = fetch,
 }) {
@@ -310,7 +310,7 @@ async function checkForPortableExeUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.21.0',
+  currentVersion = '2.22.0',
   fetchImpl = fetch,
 }) {
   const valid = validateGitConfig(repo, branch);
@@ -558,7 +558,7 @@ async function checkForGitUpdate({
   repo,
   branch = 'main',
   currentSha = null,
-  currentVersion = '2.21.0',
+  currentVersion = '2.22.0',
   appDir = null,
   isPackaged = false,
   fetchImpl = fetch,

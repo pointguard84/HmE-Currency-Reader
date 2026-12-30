@@ -40,9 +40,9 @@ const {
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.21.0';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.22.0';
   } catch {
-    return '2.21.0';
+    return '2.22.0';
   }
 })();
 
@@ -2104,7 +2104,7 @@ ipcMain.handle('exilelens:fetch-icon-dataurl', async (_evt, rawUrl) => {
     }
 
     const hostKey = isPoeCdn ? 'web.poecdn.com' : 'assets.poe.ninja';
-    const maxConcurrent = isPoeCdn ? 6 : 16;
+    const maxConcurrent = isPoeCdn ? 4 : 16;
 
     const fetchPromise = runWithIconHostSlot(hostKey, maxConcurrent, async () => {
       for (let attempt = 0; attempt < 4; attempt++) {

@@ -89,6 +89,7 @@
       let ritualUnstableChangeTicks = 0;
       let ritualPostPaintDelayTicks = 0;
       let ritualClosedMissCount = 0;
+      let ritualTooltipHoldSinceMs = 0;
       let reportedRitualOpen = false;
       let hasVisibleRitualTags = false;
       let ritualTemporarilyHidden = false;
@@ -381,6 +382,7 @@
               Boolean(ritualPendingChangeSig) ||
               ritualPostPaintDelayTicks > 0 ||
               ritualClosedMissCount > 0 ||
+              ritualTooltipHoldSinceMs > 0 ||
               ritualTemporarilyHidden;
             if (frameSeq === lastProcessedSeq && !anyPending) {
               return { unchangedFrame: true };
@@ -1018,8 +1020,10 @@
             ritualPendingChangeSig = null;
             ritualStableChangeTicks = 0;
             ritualUnstableChangeTicks = 0;
-            // Fast 2-tick (~90 ms) settle so rapid consecutive Reroll clicks update immediately!
-            ritualPostPaintDelayTicks = watchMode === 'track-processor' ? 2 : 1;
+            ritualTooltipHoldSinceMs = 0;
+            // Allow Windows DWM to finish compositing the transparent overlay window before
+            // snapshotting ritualPostOverlaySig/Buf -> eliminates self-inflicted post-paint flicker!
+            ritualPostPaintDelayTicks = watchMode === 'track-processor' ? 5 : 2;
           } else {
             hasVisibleRitualTags = false;
             ritualTemporarilyHidden = false;
@@ -1098,6 +1102,7 @@
             ritualPendingChangeSig = null;
             ritualStableChangeTicks = 0;
             ritualUnstableChangeTicks = 0;
+            ritualTooltipHoldSinceMs = 0;
             await api.reportRitualVisibility(false);
           }
           return;
@@ -1158,7 +1163,8 @@
             hasVisibleRitualTags = true;
             ritualTemporarilyHidden = false;
             await api.reportRitualVisibility(true, { restoreCached: true });
-            ritualPostPaintDelayTicks = watchMode === 'track-processor' ? 2 : 1;
+            ritualTooltipHoldSinceMs = 0;
+            ritualPostPaintDelayTicks = watchMode === 'track-processor' ? 5 : 2;
             return;
           }
 
@@ -1225,7 +1231,8 @@
             if (committed) {
               ritualCommittedItems = Array.isArray(preResult.items) ? preResult.items : [];
               hasVisibleRitualTags = ritualCommittedItems.length > 0;
-              ritualPostPaintDelayTicks = watchMode === 'track-processor' ? 2 : 1;
+              ritualTooltipHoldSinceMs = 0;
+              ritualPostPaintDelayTicks = watchMode === 'track-processor' ? 5 : 2;
             }
           } finally {
             isScanning = false;
@@ -1294,20 +1301,42 @@
           ritualPendingChangeSig = null;
           ritualStableChangeTicks = 0;
           ritualUnstableChangeTicks = 0;
+          ritualTooltipHoldSinceMs = 0;
           await api.reportRitualVisibility(false);
           return;
         }
 
+        if (delta.action === 'hover-tooltip') {
+          // Localized hover tooltip over a Ritual item: keep price tags rock-steady (ZERO flicker!).
+          // If the localized change persists > 2.2s (e.g. player bought or deferred one item),
+          // refresh seamlessly in-place without flashing the overlay off first.
+          ritualPendingChangeSig = null;
+          ritualStableChangeTicks = 0;
+          ritualUnstableChangeTicks = 0;
+          if (!ritualTooltipHoldSinceMs) ritualTooltipHoldSinceMs = Date.now();
+          if (Date.now() - ritualTooltipHoldSinceMs >= 2200) {
+            ritualTooltipHoldSinceMs = 0;
+            await runRitualFullResScan({
+              forceShowOverlay: false,
+              clearOverlayFirst: false,
+              verifyOpenBeforeCommit: true,
+            });
+          }
+          return;
+        }
+
         if (delta.action === 'reroll-or-change') {
+          ritualTooltipHoldSinceMs = 0;
           if (hasVisibleRitualTags) {
             triggerInstantHide(true, 'ritual');
           }
           const isStableNow =
             ritualPendingChangeSig && compareSigs(curSig, ritualPendingChangeSig).meanDiff <= 6.0;
+          const requiredStableTicks = watchMode === 'track-processor' ? 2 : 1;
           if (isStableNow || watchMode === 'thumb-fallback') {
             ritualStableChangeTicks++;
             ritualUnstableChangeTicks = 0;
-            if (ritualStableChangeTicks >= 1 || watchMode === 'thumb-fallback') {
+            if (ritualStableChangeTicks >= requiredStableTicks || watchMode === 'thumb-fallback') {
               ritualPendingChangeSig = null;
               ritualStableChangeTicks = 0;
               await runRitualFullResScan({
@@ -1326,6 +1355,7 @@
             ritualStableChangeTicks = 0;
           }
         } else {
+          ritualTooltipHoldSinceMs = 0;
           ritualPendingChangeSig = null;
           ritualStableChangeTicks = 0;
           ritualUnstableChangeTicks = 0;
@@ -1341,7 +1371,7 @@
             hasVisibleRitualTags = true;
             ritualTemporarilyHidden = false;
             await api.reportRitualVisibility(true, { restoreCached: true });
-            ritualPostPaintDelayTicks = watchMode === 'track-processor' ? 2 : 1;
+            ritualPostPaintDelayTicks = watchMode === 'track-processor' ? 5 : 2;
           }
         }
       }
@@ -1394,7 +1424,7 @@
           let stashHandledEarly = Boolean(sample.unchangedFrame);
           const ritualNormForOverlap = getNormalizedRitualRoi(currentState);
           const stashOverlapsRitual = Boolean(ritualNormForOverlap && roisOverlap(norm, ritualNormForOverlap));
-          if (!stashHandledEarly && reportedRitualOpen && hasVisibleRitualTags && stashOverlapsRitual) {
+          if (!stashHandledEarly && reportedRitualOpen && stashOverlapsRitual) {
             stashHandledEarly = true;
           }
           const openCheck = stashHandledEarly
@@ -1773,6 +1803,7 @@
         ritualUnstableChangeTicks = 0;
         ritualPostPaintDelayTicks = 0;
         ritualClosedMissCount = 0;
+        ritualTooltipHoldSinceMs = 0;
         hasVisibleRitualTags = false;
         ritualTemporarilyHidden = false;
       }

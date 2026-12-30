@@ -3060,15 +3060,125 @@ test('visionCore v2.21.0: real PoE2 12x10 Ritual Favor screenshot detects all 9 
   assert.equal(/const dualRitualMasks = !useQuadMask && mode === 'ritual';/.test(visionJs), true, 'poe2Vision.js must enable dualRitualMasks for both 1x1 and 2x2 Ritual slots');
 });
 
+test('visionCore v2.22.0: diagonal 2x4 Unique Bow/Staff with pure-tint empty corner cell stays an intact tall2x4 rectangle', () => {
+  const cols = 12;
+  const rows = 10;
+  const cell = 60;
+  const offX = 20;
+  const offY = 12;
+  const w = offX * 2 + cols * cell;
+  const h = offY * 2 + rows * cell;
+  const rgba = createCanvasBuffer(w, h, [8, 9, 12, 255]);
 
+  // Draw 12x10 dark slate Ritual lattice with 1px dark metal gridlines
+  for (let r = 0; r <= rows; r++) {
+    const y = offY + r * cell;
+    for (let x = offX; x <= offX + cols * cell; x++) {
+      const k = (y * w + x) * 4;
+      rgba[k] = 36; rgba[k + 1] = 33; rgba[k + 2] = 28;
+    }
+  }
+  for (let c = 0; c <= cols; c++) {
+    const x = offX + c * cell;
+    for (let y = offY; y <= offY + rows * cell; y++) {
+      const k = (y * w + x) * 4;
+      rgba[k] = 36; rgba[k + 1] = 33; rgba[k + 2] = 28;
+    }
+  }
 
+  // Place a 2x4 diagonal Unique Bow at cols [1..2], rows [1..4] where top-right corner cell (col=2,row=1)
+  // is pure indigo slot tint (brightRatio = 0%) and continuous indigo tint crosses the internal gridlines!
+  const x0 = offX + 1 * cell + 1;
+  const x1 = offX + 3 * cell - 1;
+  const y0 = offY + 1 * cell + 1;
+  const y1 = offY + 5 * cell - 1;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const k = (y * w + x) * 4;
+      rgba[k] = 10; rgba[k + 1] = 15; rgba[k + 2] = 44; // PoE2 affordable indigo background
+    }
+  }
+  // Draw bright diagonal Bow shaft across cells (1,1), (1,2), (2,2), (1,3), (2,3), (1,4), (2,4)
+  // deliberately leaving corner cell (2,1) completely free of bright artwork!
+  for (let t = 0; t < 200; t++) {
+    const px = Math.round(offX + 1 * cell + 16 + (t / 200) * 86);
+    const py = Math.round(offY + 1 * cell + 14 + (t / 200) * 208);
+    for (let dy = -6; dy <= 6; dy++) {
+      for (let dx = -6; dx <= 6; dx++) {
+        const xx = px + dx;
+        const yy = py + dy;
+        // Ensure top-right corner cell (col 2, row 1) stays strictly pure indigo!
+        if (xx >= offX + 2 * cell && yy < offY + 2 * cell) continue;
+        const k = (yy * w + xx) * 4;
+        rgba[k] = 210; rgba[k + 1] = 170; rgba[k + 2] = 95;
+      }
+    }
+  }
 
+  const det = visionCore.detectRitualSlotsFromRgba(rgba, w, h);
+  assert.equal(det.detectionPass, 'ritual-grid');
+  assert.equal(det.slots.length, 1, `Expected 1 intact 2x4 Unique Bow slot, got ${det.slots.length}`);
+  assert.equal(det.slots[0].shape, 'tall2x4');
+  assert.equal(det.slots[0].wu, 2);
+  assert.equal(det.slots[0].hu, 4);
+});
 
+test('v2.22.0 anti-flicker & Unique matching: hover-tooltip hold, 1x1 Ritual Unique gate & architecture invariants', () => {
+  const fs = require('fs');
+  const path = require('path');
 
+  // 1) evaluateRitualWatchDelta returns 'hover-tooltip' on localized hover (ZERO flicker!)
+  const hover = visionCore.evaluateRitualWatchDelta({
+    openCheck: { isRitualStillOpen: true },
+    cmpPost: { isTabSwitch: false, isTooltipLikely: true, changedCells: 20, changedQuadrants: 2, meanDiff: 11.2 },
+    cmpPre: { isTabSwitch: false, isTooltipLikely: true, changedCells: 20, changedQuadrants: 2, meanDiff: 11.2 },
+    slotCheck: { slotsChanged: true, isLocalizedCluster: true, ratio: 0.35 },
+    committedItemCount: 8,
+    unstableChangeTicks: 0,
+  });
+  assert.equal(hover.action, 'hover-tooltip', 'Localized item hover in Ritual must return hover-tooltip instead of triggering rescan flicker');
 
+  // Real full-board Reroll (3+ quadrants, non-tooltip) MUST still trigger immediate reroll-or-change!
+  const reroll = visionCore.evaluateRitualWatchDelta({
+    openCheck: { isRitualStillOpen: true },
+    cmpPost: { isTabSwitch: false, isTooltipLikely: false, changedCells: 28, changedQuadrants: 3, meanDiff: 14.0 },
+    cmpPre: { isTabSwitch: false, isTooltipLikely: false, changedCells: 28, changedQuadrants: 3, meanDiff: 14.0 },
+    slotCheck: { slotsChanged: true, isLocalizedCluster: false, ratio: 0.85 },
+    committedItemCount: 8,
+    unstableChangeTicks: 0,
+  });
+  assert.equal(reroll.action, 'reroll-or-change');
 
+  // 2) 1x1 Ritual Unique Ring passes isRitualUnique gate cleanly
+  const ringGate = visionCore.evaluateTemplateMatchConfidence({
+    mode: 'ritual',
+    slotTint: 'indigo',
+    isRitualUnique: true,
+    fgScore: 0.50,
+    fullScore: 0.48,
+    gradScore: 0.31,
+    rawScore: 0.54,
+    rawMargin: 0.08,
+    chromaDist: 0.14,
+    colorCompatible: true,
+  });
+  assert.equal(ringGate.accepted, true, '1x1 Unique Ring in Ritual must pass isRitualUnique gate');
 
+  // 3) Architecture invariants across overlay.html, scanner.html, poe2Vision.js, main.cjs
+  const readSrc = (f) => fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8');
+  const overlayHtml = readSrc('overlay.html');
+  const scannerHtml = readSrc('scanner.html');
+  const visionJs = readSrc('poe2Vision.js');
+  const mainCjs = readSrc('main.cjs');
 
-
-
-
+  assert.equal(/@keyframes\s+(chasePulse|omenPulse)/.test(overlayHtml), false, 'overlay.html must not run infinite CSS pulse animations that churn WGC capture');
+  assert.equal(/ritualTooltipHoldSinceMs/.test(scannerHtml), true, 'scanner.html must track ritualTooltipHoldSinceMs for zero-flicker hover hold');
+  assert.equal(/ritualPostPaintDelayTicks\s*=\s*watchMode\s*===\s*'track-processor'\s*\?\s*5\s*:\s*2/.test(scannerHtml), true, 'scanner.html must allow 5 ticks DWM post-paint settle for Ritual overlay');
+  assert.equal(/reportedRitualOpen\s*&&\s*stashOverlapsRitual/.test(scannerHtml), true, 'watchStashTick must yield whenever reportedRitualOpen && stashOverlapsRitual');
+  assert.equal(/const sc = Math\.min\(\(SQ_SIZE - 2\) \/ srcW,\s*\(SQ_SIZE - 2\) \/ srcH\);/.test(visionJs), true, 'poe2Vision.js must letterbox square crops into SQ_SIZE - 2 matching ensureTemplates()');
+  assert.equal(/scoreSquarePool\(templates\.square2x2\)/.test(visionJs), true, 'poe2Vision.js must match confirmed 2x2 Ritual slots against pure square2x2 bucket first');
+  assert.equal(/const fineLimit = mode === 'ritual' \? 64 : 24;/.test(visionJs), true, 'poe2Vision.js must widen Ritual square finePool to 64');
+  assert.equal(/const fineLimit = mode === 'ritual' \? 40 : 18;/.test(visionJs), true, 'poe2Vision.js must widen Ritual rect finePool to 40');
+  assert.equal(/pendingRefill/.test(visionJs), true, 'poe2Vision.js must run gentle background refill for rate-limited web.poecdn.com Unique icons');
+  assert.equal(/const maxConcurrent = isPoeCdn \? 4 : 16;/.test(mainCjs), true, 'main.cjs must throttle web.poecdn.com concurrency to 4');
+});
