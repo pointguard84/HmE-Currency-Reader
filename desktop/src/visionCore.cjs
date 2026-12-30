@@ -4241,6 +4241,61 @@
   }
 
   /**
+   * Detects PoE2's unmistakable burnt-orange Unique corner filigree brackets in the 4 outer
+   * corners of an occupied item slot. Measured on real PoE2 screenshots:
+   * - 7/7 real Unique items (1x1 Rings, 2x2 Boots/Gloves, 2x3 Body Armour): 24.5%-26.0% orange across 4/4 corners
+   * - 2/2 Ritual Omens + 124/124 Currency/Essence/Augment Stash slots: 0.0%-4.9% (0/126 false hits)
+   */
+  function detectUniqueCornerFiligreeFromRgba(rgba, width, height, box) {
+    if (!rgba || !box || width < 4 || height < 4 || box.w < 18 || box.h < 18) {
+      return { isUniqueFiligree: false, orangeRatio: 0, hitCorners: 0 };
+    }
+    const cs = Math.max(5, Math.min(10, Math.round(Math.min(box.w, box.h) * 0.14)));
+    const corners = [
+      [box.x, box.y],
+      [box.x + box.w - cs, box.y],
+      [box.x, box.y + box.h - cs],
+      [box.x + box.w - cs, box.y + box.h - cs],
+    ];
+    let totalOrange = 0;
+    let totalPixels = 0;
+    let hitCorners = 0;
+    for (let c = 0; c < corners.length; c++) {
+      const cx = corners[c][0];
+      const cy = corners[c][1];
+      let cOrange = 0;
+      let cPixels = 0;
+      const yEnd = Math.min(height, cy + cs);
+      const xEnd = Math.min(width, cx + cs);
+      for (let y = Math.max(0, cy); y < yEnd; y++) {
+        const rowOff = y * width;
+        for (let x = Math.max(0, cx); x < xEnd; x++) {
+          const k = (rowOff + x) * 4;
+          const r = rgba[k];
+          const g = rgba[k + 1];
+          const b = rgba[k + 2];
+          cPixels++;
+          if (r >= 95 && g >= 35 && g <= 135 && b <= 65 && r >= g * 1.35 && r - b >= 65) {
+            cOrange++;
+          }
+        }
+      }
+      totalOrange += cOrange;
+      totalPixels += cPixels;
+      if (cPixels > 0 && cOrange / cPixels >= 0.08) {
+        hitCorners++;
+      }
+    }
+    const orangeRatio = totalPixels > 0 ? totalOrange / totalPixels : 0;
+    const isUniqueFiligree = hitCorners >= 3 || (hitCorners >= 2 && orangeRatio >= 0.14);
+    return {
+      isUniqueFiligree,
+      orangeRatio: Number(orangeRatio.toFixed(4)),
+      hitCorners,
+    };
+  }
+
+  /**
    * Multi-layer confidence gate deciding whether a top template candidate is a genuine PoE2 item
    * or an unlisted/unknown/wrong item.
    *
@@ -4252,6 +4307,8 @@
    *    can only break close ties among real candidates and NEVER rescue low-score noise.
    * 5. Applies stricter thresholds when a candidate does NOT match a verified Special Tab consensus
    *    (e.g. generic bottom 2x7 Currency slots, Normal/Dump/Sale/Unique/Ring/Quad tabs).
+   * 6. Uses PoE2 Unique burnt-orange corner filigree & strict Chase-Belt verification to eliminate
+   *    Rare/Magic gear false-matching Uniques or triggering false Headhunter/Mageblood banners.
    */
   function evaluateTemplateMatchConfidence(params) {
     const fgScore = Number(params?.fgScore) || 0;
@@ -4272,9 +4329,52 @@
     const isRitualOmen = Boolean(params?.isRitualOmen);
     const isMultiCellUnique = Boolean(params?.isMultiCellUnique);
     const isRitualUnique = Boolean(params?.isRitualUnique || isMultiCellUnique);
+    const isUniqueCategory = Boolean(params?.isUniqueCategory);
+    const isChaseItem = Boolean(params?.isChaseItem);
+    const hasUniqueFiligree =
+      typeof params?.hasUniqueFiligree === 'boolean' ? params.hasUniqueFiligree : null;
+    const hasDigits = typeof params?.hasDigits === 'boolean' ? params.hasDigits : null;
+    const isRelaxedPass =
+      detectionPass === '2A-relaxed-tint' ||
+      detectionPass === '2B-bright-fallback' ||
+      detectionPass === 'ritual-relaxed-tint';
 
     if (!colorCompatible) {
       return { accepted: false, reason: 'color-mismatch' };
+    }
+
+    // Mythic Chase-Belt anti-false-alarm guard: never flash HEADHUNTER / MAGEBLOOD on a random Rare belt
+    if (isChaseItem) {
+      if (fgScore < 0.60 || fullScore < 0.56 || gradScore < 0.42 || rawScore < 0.64 || rawMargin < 0.08) {
+        return { accepted: false, reason: 'low-chase-item-confidence' };
+      }
+      if (hasUniqueFiligree === false && !isTintedRitualSlot && !isRelaxedPass) {
+        const ultraChaseOk =
+          rawScore >= 0.80 &&
+          fgScore >= 0.78 &&
+          fullScore >= 0.76 &&
+          gradScore >= 0.58 &&
+          rawMargin >= 0.14 &&
+          chromaDist <= 0.10;
+        if (!ultraChaseOk) {
+          return { accepted: false, reason: 'chase-item-missing-filigree' };
+        }
+      }
+    }
+
+    // Non-filigree Unique false-positive guard: Rare/Magic/Normal gear on normal indigo slots
+    // lacks PoE2's burnt-orange Unique corner filigree and must meet an ultra-strict visual bar.
+    if (isUniqueCategory && hasUniqueFiligree === false && !isTintedRitualSlot && !isRelaxedPass) {
+      const ultraUniqueOk =
+        rawScore >= 0.78 &&
+        fgScore >= 0.76 &&
+        fullScore >= 0.74 &&
+        gradScore >= 0.56 &&
+        rawMargin >= 0.14 &&
+        chromaDist <= 0.10;
+      if (!ultraUniqueOk) {
+        return { accepted: false, reason: 'unique-missing-filigree' };
+      }
     }
 
     if (isRitual) {
@@ -4296,6 +4396,18 @@
           rawScore >= 0.55 - tintSlack ||
           (rawScore >= 0.49 - tintSlack && (rawMargin >= 0.035 || sameCategoryRunnerUp) && gradScore >= 0.31);
         return { accepted: ok, reason: ok ? 'ok-ritual-omen' : 'low-ritual-omen-score' };
+      }
+      // Unstacked non-Unique, non-Omen 1x1 Ritual slots (e.g. random Rare Rings/Amulets/Jewels):
+      // require higher visual & gradient certainty so unlisted Rares do not false-match Currency/Runes.
+      if (hasDigits === false && !isTintedRitualSlot) {
+        const okUnstacked =
+          fgScore >= 0.54 &&
+          fullScore >= 0.52 &&
+          gradScore >= 0.40 &&
+          rawScore >= 0.64 &&
+          rawMargin >= 0.07 &&
+          chromaDist <= 0.14;
+        return { accepted: okUnstacked, reason: okUnstacked ? 'ok-ritual-unstacked' : 'low-ritual-unstacked-score' };
       }
       if (fgScore < 0.46 - tintSlack || fullScore < 0.45 - tintSlack || gradScore < 0.30) {
         return { accepted: false, reason: 'low-ritual-component' };
@@ -4348,13 +4460,13 @@
 
     // Foreign-tab or unconstrained slot (Currency bottom 2x7 slots, Normal 12x12, Sale/Dump/Ring/Unique tabs):
     // Strict multi-signal verification prevents unlisted items from ever false-matching poe.ninja items!
-    if (fgScore < 0.52 || fullScore < 0.52 || gradScore < 0.36) {
+    if (fgScore < 0.55 || fullScore < 0.54 || gradScore < 0.39) {
       return { accepted: false, reason: 'low-unconstrained-component' };
     }
     const ok =
       (rawScore >= 0.68 && gradScore >= 0.40) ||
       (rawScore >= 0.62 && rawMargin >= 0.08 && gradScore >= 0.42) ||
-      (rawScore >= 0.55 && rawMargin >= 0.15 && gradScore >= 0.38 && chromaDist <= 0.11);
+      (rawScore >= 0.60 && rawMargin >= 0.14 && gradScore >= 0.40 && chromaDist <= 0.11);
     return { accepted: ok, reason: ok ? 'ok-unconstrained' : 'low-unconstrained-score' };
   }
 
@@ -4583,6 +4695,7 @@
     isCategoryCompatibleWithStackCount,
     computeForegroundColorSignature,
     evaluateColorCompatibility,
+    detectUniqueCornerFiligreeFromRgba,
     evaluateTemplateMatchConfidence,
     classifySpecialItemHighlight,
     classifyDetectedTab,

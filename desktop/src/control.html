@@ -12,7 +12,7 @@
     <style>
       * { box-sizing: border-box; margin: 0; padding: 0; }
       body {
-        background: radial-gradient(circle at 20% 0%, #141722 0%, #090a0d 55%);
+        background: #090a0d;
         color: #ebe5d8;
         font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
         min-height: 100vh;
@@ -20,57 +20,117 @@
       }
 
       .app-frame {
-        max-width: 1200px;
+        max-width: 1140px;
         margin: 0 auto;
-        padding: 16px 22px 20px;
+        padding: 18px 24px 24px;
         display: flex;
         flex-direction: column;
-        gap: 13px;
+        gap: 16px;
       }
 
-      /* Top Header — PoE2 Obsidian & Burnished Gold */
+      /* 3-Zone Top Header: Wordmark | View Switcher | Primary Actions */
       .topbar {
-        display: flex;
-        justify-content: space-between;
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
         align-items: center;
-        gap: 14px;
-        padding-bottom: 12px;
-        border-bottom: 1px solid #242936;
+        gap: 16px;
+        padding-bottom: 14px;
+        border-bottom: 1px solid #222735;
       }
       .brand-block {
+        display: flex;
+        align-items: center;
+        gap: 10px;
         min-width: 0;
+      }
+      .brand-mark {
+        width: 30px;
+        height: 30px;
+        border-radius: 6px;
+        border: 1px solid rgba(200, 155, 60, 0.48);
+        background: linear-gradient(180deg, #1d1811 0%, #10131b 100%);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+      .brand-text {
+        min-width: 0;
+      }
+      .brand-title-row {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
       }
       .brand-block h1 {
         font-family: "Cinzel", Georgia, serif;
-        font-size: 19px;
+        font-size: 16px;
         font-weight: 700;
         color: #f3e0b5;
-        letter-spacing: 0.08em;
+        letter-spacing: 0.1em;
       }
       .brand-meta {
         margin-top: 2px;
-        font-size: 11.5px;
-        color: #8f96a8;
+        font-size: 11px;
+        color: #888fa2;
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
+
+      /* Center Segmented View Tabs */
+      .view-tabs {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px;
+        border-radius: 7px;
+        background: #10131b;
+        border: 1px solid #232836;
+      }
+      .view-tab-btn {
+        padding: 6px 14px;
+        font-size: 12px;
+        font-weight: 600;
+        border-radius: 5px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: #939aaf;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: color 140ms ease, background 140ms ease, border-color 140ms ease;
+      }
+      .view-tab-btn:hover {
+        color: #efe9dc;
+        background: rgba(255, 255, 255, 0.03);
+        border-color: transparent;
+      }
+      .view-tab-btn.active {
+        background: rgba(200, 155, 60, 0.15);
+        border-color: rgba(200, 155, 60, 0.52);
+        color: #f4e2b8;
+      }
+
       .actions {
         display: flex;
-        gap: 6px;
+        gap: 8px;
         flex-wrap: nowrap;
         align-items: center;
         flex-shrink: 0;
       }
+      .topbar-actions {
+        justify-self: end;
+      }
+
       button {
-        padding: 7px 11px;
+        padding: 7px 12px;
         font-family: inherit;
         font-size: 11.5px;
         font-weight: 600;
         border-radius: 5px;
-        border: 1px solid #2d3445;
-        background: #141822;
+        border: 1px solid #2c3345;
+        background: #131722;
         color: #ece6d9;
         cursor: pointer;
         white-space: nowrap;
@@ -78,78 +138,101 @@
       }
       button:hover {
         border-color: #c89b3c;
-        background: #1a1f2c;
+        background: #191e2c;
+      }
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible {
+        outline: 2px solid #c89b3c;
+        outline-offset: 1px;
       }
       button.primary {
-        background: linear-gradient(180deg, #d7ab4c 0%, #b88a2e 100%);
+        background: linear-gradient(180deg, #d7ab4c 0%, #b5862b 100%);
         color: #0b0c10;
-        border-color: #e6c271;
+        border-color: #e4be6d;
       }
       button.primary:hover {
         background: linear-gradient(180deg, #e5bc62 0%, #c89838 100%);
       }
       button.toggle-active {
         border-color: #c89b3c;
-        background: rgba(200, 155, 60, 0.18);
+        background: rgba(200, 155, 60, 0.16);
         color: #f3dfb0;
       }
       button.toggle-active:hover {
-        background: rgba(200, 155, 60, 0.28);
+        background: rgba(200, 155, 60, 0.25);
       }
       button.danger {
-        color: #d98282;
+        color: #dc8686;
         border-color: #46262a;
-        background: #1b1114;
+        background: #1a1114;
       }
       button.danger:hover {
         border-color: #a63a3a;
-        color: #f4b6b6;
+        color: #f5b9b9;
       }
       button:disabled {
-        opacity: 0.45;
+        opacity: 0.42;
         cursor: not-allowed;
       }
+      .mini-btn {
+        padding: 4px 8px;
+        font-size: 11px;
+        border-radius: 4px;
+      }
 
-      /* Summary & Status Strip */
+      /* Calm 3-KPI Metric Strip (hairline separated, zero nested boxes) */
       .kpi-strip {
         display: grid;
-        grid-template-columns: 1.2fr 1fr 1fr 1.2fr;
-        gap: 12px;
-      }
-      .kpi-box {
-        background: #11141c;
+        grid-template-columns: 1.45fr 1fr 1fr;
+        background: #10131b;
         border: 1px solid #222735;
-        border-radius: 6px;
-        padding: 10px 13px;
+        border-radius: 7px;
+        overflow: hidden;
+      }
+      .kpi-cell {
+        padding: 12px 16px;
+        border-right: 1px solid #1e2330;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 4px;
+      }
+      .kpi-cell:last-child {
+        border-right: 0;
+      }
+      .kpi-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
       }
       .kpi-label {
         font-size: 11px;
+        font-weight: 500;
         color: #888fa2;
       }
       .kpi-val {
-        margin-top: 3px;
         font-family: "JetBrains Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 17px;
+        font-size: 19px;
         font-weight: 700;
         color: #e8c67d;
+        line-height: 1.2;
       }
       .kpi-val.light { color: #f1ece1; }
       .kpi-sub {
-        margin-top: 2px;
         font-family: "JetBrains Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
         font-size: 11px;
         color: #7d8497;
       }
       .kpi-session-row {
-        margin-top: 6px;
-        padding-top: 6px;
-        border-top: 1px solid #1d2230;
+        margin-top: 4px;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 6px;
+        gap: 8px;
       }
       .session-delta {
         font-family: "JetBrains Mono", Consolas, monospace;
@@ -163,26 +246,22 @@
       }
       .session-delta.pos { color: #67d192; }
       .session-delta.neg { color: #e2868e; }
-      .mini-btn {
-        padding: 3px 7px;
-        font-size: 10.5px;
-        border-radius: 4px;
-      }
 
+      /* Single-Line Status Strip */
       .status-line {
-        padding: 8px 13px;
-        border-radius: 5px;
-        background: #10131b;
-        border: 1px solid #232836;
+        padding: 8px 14px;
+        border-radius: 6px;
+        background: #0e1118;
+        border: 1px solid #202533;
         font-size: 11.5px;
-        color: #d8d2c5;
+        color: #d6d0c4;
         display: flex;
         justify-content: space-between;
         align-items: center;
         gap: 12px;
       }
       .status-line.error {
-        background: #231215;
+        background: #221215;
         border-color: #7c2d35;
         color: #f3b5bb;
       }
@@ -190,29 +269,36 @@
         font-family: "JetBrains Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
         font-size: 11px;
-        color: #8f96a8;
+        color: #8b92a5;
       }
 
-      /* Main 2-Column Workspace: Special/Quad Tabs + Selected Tab Inspector */
+      /* Tab Panels */
+      .view-panel {
+        display: none;
+      }
+      .view-panel.active {
+        display: block;
+      }
+
+      /* VIEW 1: Stash & Tabs */
       .workspace {
         display: grid;
-        grid-template-columns: 1.45fr 1fr;
-        gap: 14px;
-        align-items: start;
+        grid-template-columns: 1.25fr 1fr;
+        gap: 16px;
+        align-items: stretch;
       }
-
       .section-head {
         display: flex;
         justify-content: space-between;
         align-items: baseline;
-        margin-bottom: 8px;
+        margin-bottom: 10px;
       }
       .section-head h2 {
         font-family: "Cinzel", Georgia, serif;
         font-size: 13px;
         font-weight: 700;
-        color: #e6d6b4;
-        letter-spacing: 0.05em;
+        color: #e9d9b8;
+        letter-spacing: 0.06em;
       }
       .section-head span {
         font-size: 11px;
@@ -222,13 +308,13 @@
       .tabs-grid {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
-        gap: 8px;
+        gap: 10px;
       }
       .tab-card {
-        background: #11141c;
+        background: #10131b;
         border: 1px solid #222735;
         border-radius: 6px;
-        padding: 9px 11px;
+        padding: 12px 13px;
         cursor: pointer;
         text-align: left;
         transition: border-color 140ms ease, background 140ms ease;
@@ -239,10 +325,10 @@
       }
       .tab-card.active {
         border-color: #c89b3c;
-        background: linear-gradient(180deg, #1b1812 0%, #13141a 100%);
+        background: linear-gradient(180deg, #1b1710 0%, #12151e 100%);
       }
       .tab-title {
-        font-size: 12px;
+        font-size: 12.5px;
         font-weight: 600;
         color: #efe9dc;
         white-space: nowrap;
@@ -250,36 +336,36 @@
         text-overflow: ellipsis;
       }
       .tab-val {
-        margin-top: 4px;
+        margin-top: 6px;
         font-family: "JetBrains Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 14px;
+        font-size: 15px;
         font-weight: 700;
         color: #e8c67d;
       }
       .tab-meta {
-        margin-top: 2px;
+        margin-top: 3px;
         font-family: "JetBrains Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 10px;
+        font-size: 10.5px;
         color: #7b8296;
       }
 
-      /* Right Panel: Active Tab Sub-Tabs & Items */
+      /* Spacious Tab Inspector */
       .inspector {
-        background: #11141c;
+        background: #10131b;
         border: 1px solid #222735;
-        border-radius: 6px;
+        border-radius: 7px;
         display: flex;
         flex-direction: column;
-        min-height: 318px;
-        max-height: 334px;
+        min-height: 468px;
+        max-height: 520px;
         overflow: hidden;
       }
       .inspector-head {
-        padding: 12px 14px;
-        background: #151822;
-        border-bottom: 1px solid #222735;
+        padding: 12px 15px;
+        background: #141822;
+        border-bottom: 1px solid #212634;
         display: flex;
         justify-content: space-between;
         align-items: center;
@@ -287,19 +373,42 @@
       }
       .inspector-title {
         font-family: "Cinzel", Georgia, serif;
-        font-size: 13px;
+        font-size: 13.5px;
+        font-weight: 700;
         color: #f3e0b5;
+      }
+      .search-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 15px;
+        background: #0c0f16;
+        border-bottom: 1px solid #1e222e;
+      }
+      .search-bar input[type="text"] {
+        flex: 1;
+        padding: 6px 10px;
+        font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
+        font-size: 12px;
+      }
+      .search-clear-btn {
+        padding: 4px 8px;
+        font-size: 11px;
+        display: none;
+      }
+      .search-clear-btn.visible {
+        display: inline-block;
       }
       .subtab-bar {
         display: flex;
         gap: 6px;
-        padding: 8px 14px;
-        background: #0e1017;
+        padding: 8px 15px;
+        background: #0e1118;
         border-bottom: 1px solid #1e222e;
         flex-wrap: wrap;
       }
       .subtab-btn {
-        padding: 4px 9px;
+        padding: 4px 10px;
         font-size: 11px;
         border-radius: 4px;
         border: 1px solid #282e3e;
@@ -311,28 +420,6 @@
         background: rgba(200, 155, 60, 0.14);
         color: #f3dfb0;
       }
-      .search-bar {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        padding: 7px 14px;
-        background: #0c0e15;
-        border-bottom: 1px solid #1e222e;
-      }
-      .search-bar input[type="text"] {
-        flex: 1;
-        padding: 5px 9px;
-        font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
-        font-size: 11.5px;
-      }
-      .search-clear-btn {
-        padding: 4px 8px;
-        font-size: 11px;
-        display: none;
-      }
-      .search-clear-btn.visible {
-        display: inline-block;
-      }
       .item-list {
         flex: 1;
         overflow-y: auto;
@@ -341,14 +428,14 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 7px 14px;
-        border-bottom: 1px solid #1a1e29;
-        gap: 8px;
+        padding: 8px 15px;
+        border-bottom: 1px solid #191d28;
+        gap: 10px;
       }
       .item-row.clickable {
         width: 100%;
         border: 0;
-        border-bottom: 1px solid #1a1e29;
+        border-bottom: 1px solid #191d28;
         border-radius: 0;
         background: transparent;
         text-align: left;
@@ -360,17 +447,17 @@
       .item-left {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 9px;
         min-width: 0;
       }
       .item-icon {
-        width: 24px;
-        height: 24px;
+        width: 26px;
+        height: 26px;
         object-fit: contain;
         flex-shrink: 0;
       }
       .item-name {
-        font-size: 12px;
+        font-size: 12.5px;
         color: #ece6d9;
         white-space: nowrap;
         overflow: hidden;
@@ -384,40 +471,91 @@
       .item-price {
         font-family: "JetBrains Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 12px;
+        font-size: 12.5px;
         font-weight: 600;
         color: #e8c67d;
         white-space: nowrap;
       }
       .empty-inspector {
-        padding: 38px 18px;
+        padding: 48px 22px;
         text-align: center;
-        font-size: 12px;
+        font-size: 12.5px;
         color: #80879b;
-        line-height: 1.55;
+        line-height: 1.6;
       }
 
-      /* Bottom Row: Hotkey/ROI Config & Git Auto-Updater */
-      .config-grid {
+      /* VIEW 2 & VIEW 3: Flat Hairline-Divided Two-Column Surfaces */
+      .two-col-grid {
         display: grid;
-        grid-template-columns: 1fr 1.25fr;
+        grid-template-columns: 1fr 1fr;
         gap: 16px;
+        align-items: start;
       }
-      .panel {
-        background: #11141c;
+      .surface {
+        background: #10131b;
         border: 1px solid #222735;
-        border-radius: 6px;
-        padding: 14px 16px;
+        border-radius: 7px;
+        overflow: hidden;
+      }
+      .surface-block {
+        padding: 16px 18px;
+        border-bottom: 1px solid #1e2330;
         display: flex;
         flex-direction: column;
         gap: 12px;
       }
-      .panel-row {
+      .surface-block:last-child {
+        border-bottom: 0;
+      }
+      .block-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 10px;
+      }
+      .block-head h2 {
+        font-family: "Cinzel", Georgia, serif;
+        font-size: 13px;
+        font-weight: 700;
+        color: #ebd9b6;
+        letter-spacing: 0.05em;
+      }
+      .block-head span {
+        font-size: 11px;
+        color: #81889b;
+      }
+      .setting-row {
         display: flex;
         justify-content: space-between;
         align-items: center;
-        gap: 10px;
+        gap: 12px;
         flex-wrap: wrap;
+      }
+      .setting-label {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #efe9dc;
+      }
+      .setting-desc {
+        margin-top: 2px;
+        font-size: 11px;
+        color: #888fa2;
+        line-height: 1.45;
+      }
+      .roi-readout {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 0 2px;
+        border-top: 1px solid #1a1f2c;
+      }
+      .roi-readout-val {
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 14px;
+        font-weight: 700;
+        color: #f1ece1;
       }
       .hotkey-box {
         padding: 6px 12px;
@@ -429,19 +567,15 @@
         font-weight: 700;
         color: #f3dfb0;
       }
-      .field-row {
-        display: flex;
-        gap: 8px;
-        align-items: center;
-      }
-      input[type="text"] {
+      input[type="text"],
+      select.display-select {
         background: #0a0c10;
         border: 1px solid #2b3243;
         border-radius: 4px;
         color: #f1ece1;
         padding: 7px 10px;
         font-family: "JetBrains Mono", Consolas, monospace;
-        font-size: 12px;
+        font-size: 11.5px;
         outline: none;
       }
       input[type="text"]:focus,
@@ -449,30 +583,34 @@
         border-color: #c89b3c;
       }
       select.display-select {
-        background: #0a0c10;
-        border: 1px solid #2b3243;
-        border-radius: 4px;
-        color: #f1ece1;
-        padding: 6px 10px;
-        font-family: "JetBrains Mono", Consolas, monospace;
-        font-size: 11.5px;
-        outline: none;
         max-width: 260px;
       }
-      .diag-box {
-        display: flex;
-        gap: 11px;
+      .check-label {
+        display: inline-flex;
         align-items: center;
-        padding: 9px 10px;
-        background: #0a0c11;
-        border: 1px solid #222838;
-        border-radius: 5px;
+        gap: 8px;
+        font-size: 12px;
+        color: #d5cfc2;
+        cursor: pointer;
+        line-height: 1.4;
+      }
+      .check-label input[type="checkbox"] {
+        accent-color: #c89b3c;
+        width: 14px;
+        height: 14px;
+      }
+
+      /* Live Scan Diagnostics (flat inside surface-block, no nested card) */
+      .diag-row {
+        display: flex;
+        gap: 12px;
+        align-items: flex-start;
       }
       .diag-thumb {
-        width: 72px;
-        height: 72px;
+        width: 82px;
+        height: 82px;
         object-fit: contain;
-        background: #050608;
+        background: #06070a;
         border: 1px solid #2a3040;
         border-radius: 4px;
         flex-shrink: 0;
@@ -485,66 +623,37 @@
         min-width: 0;
         display: flex;
         flex-direction: column;
-        gap: 3px;
+        gap: 4px;
       }
       .diag-line {
         font-family: "JetBrains Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 10.5px;
-        color: #c9c3b6;
+        font-size: 11px;
+        color: #d0cabd;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
       .diag-hint {
-        font-size: 11px;
+        font-size: 11.5px;
         color: #9ba2b5;
-        line-height: 1.4;
+        line-height: 1.45;
       }
       .diag-hint.warn {
         color: #e8b86d;
       }
-      .ritual-box {
-        padding: 9px 11px;
-        background: #0d1018;
-        border: 1px solid #2b232a;
-        border-radius: 5px;
-        display: flex;
-        flex-direction: column;
-        gap: 7px;
-      }
-      .ritual-head {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 8px;
-        flex-wrap: wrap;
-      }
-      .ritual-title {
-        font-size: 12px;
-        font-weight: 600;
-        color: #f0d0c8;
-      }
+
       .ritual-meta {
         font-family: "JetBrains Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 10.5px;
+        font-size: 11px;
         color: #9ba2b5;
       }
-      .repo-input { flex: 1; min-width: 170px; }
-      .branch-input { width: 92px; }
-      .check-label {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        font-size: 12px;
-        color: #d3cdbf;
-        cursor: pointer;
-      }
+
       .update-status {
-        font-size: 11.5px;
+        font-size: 12px;
         color: #9ba2b5;
-        line-height: 1.45;
+        line-height: 1.5;
       }
       .update-status.ok { color: #54c481; }
       .update-status.avail { color: #e8c67d; }
@@ -554,191 +663,318 @@
   </head>
   <body>
     <div class="app-frame">
+      <!-- Slim 3-Zone Header -->
       <header class="topbar">
         <div class="brand-block">
-          <h1>EXILELENS</h1>
-          <div class="brand-meta" id="leagueLine">Verbinde mit poe.ninja...</div>
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+              <polygon points="12,2 21,12 12,22 3,12" stroke="#E8C67D" stroke-width="1.8" />
+              <circle cx="12" cy="12" r="3.4" fill="#E8C67D" />
+            </svg>
+          </div>
+          <div class="brand-text">
+            <div class="brand-title-row">
+              <h1>EXILELENS</h1>
+            </div>
+            <div class="brand-meta" id="leagueLine">Verbinde mit poe.ninja...</div>
+          </div>
         </div>
-        <div class="actions">
-          <button class="primary" id="roiBtn">ROI wählen</button>
-          <button id="scanBtn">Scannen</button>
-          <button id="fileScanBtn">Test-Scan</button>
+
+        <nav class="view-tabs" role="tablist" aria-label="Arbeitsbereiche">
+          <button
+            type="button"
+            class="view-tab-btn active"
+            id="navTabStash"
+            role="tab"
+            aria-selected="true"
+            aria-controls="panelStash"
+            data-view="stash"
+          >
+            Stash &amp; Tabs
+          </button>
+          <button
+            type="button"
+            class="view-tab-btn"
+            id="navTabAreas"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panelAreas"
+            data-view="areas"
+          >
+            Bereiche &amp; Overlay
+          </button>
+          <button
+            type="button"
+            class="view-tab-btn"
+            id="navTabSettings"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panelSettings"
+            data-view="settings"
+          >
+            Einstellungen
+          </button>
+        </nav>
+
+        <div class="actions topbar-actions">
+          <button class="primary" id="scanBtn">Scannen</button>
           <button id="summaryBtn">Summary einblenden (F9)</button>
-          <button id="refreshBtn">Preise syncen</button>
         </div>
       </header>
 
-      <section class="kpi-strip">
-        <div class="kpi-box">
-          <div class="kpi-label">Gesamtwert (alle Tabs)</div>
-          <div class="kpi-val" id="kpiTotalDiv">0,00 div</div>
-          <div class="kpi-sub" id="kpiTotalTabs">0 Tabs gescannt · Alle Preise in Divine</div>
+      <!-- Calm 3-KPI Strip -->
+      <section class="kpi-strip" aria-label="Zusammenfassung">
+        <div class="kpi-cell">
+          <div>
+            <div class="kpi-label">Gesamtwert (alle Tabs)</div>
+            <div class="kpi-val" id="kpiTotalDiv">0,00 div</div>
+            <div class="kpi-sub" id="kpiTotalTabs">0 Tabs gescannt · Alle Preise in Divine</div>
+          </div>
           <div class="kpi-session-row">
-            <span class="session-delta" id="sessionDeltaText">Session inaktiv</span>
-            <div class="actions" style="gap:4px;">
-              <button type="button" class="mini-btn" id="sessionStartBtn" title="Aktuellen Stash-Wert als Startpunkt für Farming-Session merken">Session starten</button>
-              <button type="button" class="mini-btn danger" id="sessionResetBtn" style="display:none;" title="Aktive Session beenden">Beenden</button>
+            <span class="session-delta" id="sessionDeltaText">Session-Tracker bereit</span>
+            <div class="actions" style="gap:5px;">
+              <button
+                type="button"
+                class="mini-btn"
+                id="sessionStartBtn"
+                title="Aktuellen Stash-Wert als Startpunkt für Farming-Session merken"
+              >
+                Session starten
+              </button>
+              <button
+                type="button"
+                class="mini-btn danger"
+                id="sessionResetBtn"
+                style="display:none;"
+                title="Aktive Session beenden"
+              >
+                Beenden
+              </button>
             </div>
           </div>
         </div>
-        <div class="kpi-box">
+
+        <div class="kpi-cell">
           <div class="kpi-label">Items ≥ 1 Divine</div>
           <div class="kpi-val" id="kpiOverDivCount">0 Items</div>
           <div class="kpi-sub" id="kpiOverDivSum">0,00 div in Summe</div>
         </div>
-        <div class="kpi-box">
+
+        <div class="kpi-cell">
           <div class="kpi-label">poe.ninja Katalog (Auto-Liga)</div>
           <div class="kpi-val light" id="kpiCatalogCount">0 Items</div>
           <div class="kpi-sub" id="kpiCatalogSub">Alle Preise in Divine · 60 min Sync</div>
         </div>
-        <div class="kpi-box">
-          <div class="kpi-label">Aktiver Erfassungsbereich (ROI)</div>
-          <div class="kpi-val light" id="kpiRoiSize">—</div>
-          <div class="kpi-sub" id="kpiRoiPos">Standard + Quad 24×24 bereit</div>
-        </div>
       </section>
 
-      <div class="status-line" id="statusBar">
+      <!-- Single-Line Live Status Bar -->
+      <div class="status-line" id="statusBar" role="status">
         <span id="statusText">Standby — Overlay erscheint automatisch beim Öffnen des Stash (Summary per Button oder F9).</span>
-        <span class="mono" id="versionTag">v2.22.0 · 100% Lokal</span>
+        <span class="mono" id="versionTag">v2.23.0 · 100% Lokal</span>
       </div>
 
-      <section class="workspace">
-        <div>
-          <div class="section-head">
-            <h2>Special Tabs &amp; Stash (Normal / Quad)</h2>
-            <span>Auto-Save je Tab &amp; Unter-Tab</span>
+      <!-- VIEW 1: Stash & Tabs -->
+      <main id="panelStash" class="view-panel active" role="tabpanel" aria-labelledby="navTabStash">
+        <section class="workspace">
+          <div>
+            <div class="section-head">
+              <h2>Special Tabs &amp; Stash (Normal / Quad)</h2>
+              <span>Auto-Save je Tab &amp; Unter-Tab</span>
+            </div>
+            <div class="tabs-grid" id="tabsGrid"></div>
           </div>
-          <div class="tabs-grid" id="tabsGrid"></div>
-        </div>
 
-        <aside class="inspector">
-          <div class="inspector-head">
-            <div class="inspector-title" id="inspectorTitle">Currency Tab</div>
-            <div class="actions">
-              <button class="danger" id="clearTabBtn" style="padding:4px 9px;font-size:11px;">Tab leeren</button>
-              <button class="danger" id="clearAllTabsBtn" style="padding:4px 9px;font-size:11px;">Alle leeren</button>
-            </div>
-          </div>
-          <div class="search-bar">
-            <input
-              type="text"
-              id="itemSearchInput"
-              placeholder="Item in allen Tabs suchen (z. B. Annul, Omen, Catalyst)..."
-              aria-label="Item in allen Tabs suchen"
-            />
-            <button type="button" id="clearSearchBtn" class="search-clear-btn" title="Suche leeren">×</button>
-          </div>
-          <div class="subtab-bar" id="subTabBar"></div>
-          <div class="item-list" id="inspectorList"></div>
-        </aside>
-      </section>
-
-      <section class="config-grid">
-        <div class="panel">
-          <div class="section-head" style="margin-bottom:0;">
-            <h2>Overlay &amp; Hotkey</h2>
-            <span>Direkt über PoE2</span>
-          </div>
-          <div class="panel-row">
-            <div>
-              <div style="font-size:12.5px;font-weight:600;color:#efe9dc;">Top 15 Summary-Hotkey</div>
-              <div class="mono" style="margin-top:2px;">Optional per Button oben oder Hotkey ein-/ausblendbar (ziehbar)</div>
-            </div>
-            <div class="actions">
-              <span class="hotkey-box" id="hotkeyDisplay">F9</span>
-              <button id="recordHotkeyBtn">Taste belegen</button>
-              <button id="resetSummaryPosBtn" title="Summary wieder mittig auf dem Spiel-Monitor platzieren">Zentrieren</button>
-            </div>
-          </div>
-          <div class="panel-row">
-            <label class="check-label">
-              <input type="checkbox" id="summaryAutoShowCheck" />
-              <span>Summary automatisch beim Öffnen des Stash einblenden</span>
-            </label>
-          </div>
-          <div class="panel-row">
-            <label for="displaySelect" style="font-size:12px;font-weight:600;color:#efe9dc;">
-              Spiel-Monitor
-            </label>
-            <select id="displaySelect" class="display-select" aria-label="Spiel-Monitor auswählen">
-              <option value="">Primärmonitor</option>
-            </select>
-          </div>
-          <div class="panel-row">
-            <label for="leagueSelect" style="font-size:12px;font-weight:600;color:#efe9dc;">
-              poe.ninja Liga
-            </label>
-            <select id="leagueSelect" class="display-select" aria-label="poe.ninja Liga auswählen">
-              <option value="__auto__">Auto (Aktive Liga)</option>
-            </select>
-          </div>
-          <div class="panel-row">
-            <label for="minDisplaySelect" style="font-size:12px;font-weight:600;color:#efe9dc;">
-              Overlay-Mindestwert
-            </label>
-            <div class="actions">
-              <select id="minDisplaySelect" class="display-select" aria-label="Mindestwert für Overlay-Preise">
-                <option value="0">Alle Preise anzeigen</option>
-                <option value="0.05">Ab 0,05 div</option>
-                <option value="0.1">Ab 0,10 div</option>
-                <option value="0.25">Ab 0,25 div</option>
-                <option value="0.5">Ab 0,50 div</option>
-                <option value="1">Ab 1,00 div</option>
-              </select>
-              <button id="overlayToggleBtn" title="Live-Overlay pausieren oder wieder aktivieren">Overlay aktiv</button>
-            </div>
-          </div>
-          <div class="panel-row">
-            <label class="check-label">
-              <input type="checkbox" id="autoScanCheck" checked />
-              <span>Automatisch scannen &amp; speichern bei Tab- / Unter-Tab-Wechsel</span>
-            </label>
-          </div>
-          <div class="ritual-box">
-            <div class="ritual-head">
-              <div class="ritual-title">2. Bereich · Ritual-Fenster (Gunst / Angebote)</div>
-              <div class="actions">
-                <button id="ritualRoiBtn" style="padding:5px 9px;font-size:11px;">Ritual-ROI wählen</button>
-                <button id="ritualScanBtn" style="padding:5px 9px;font-size:11px;" disabled>Ritual scannen</button>
-                <button class="danger" id="clearRitualRoiBtn" style="padding:5px 8px;font-size:11px;display:none;">Löschen</button>
+          <aside class="inspector">
+            <div class="inspector-head">
+              <div class="inspector-title" id="inspectorTitle">Currency Tab</div>
+              <div class="actions" style="gap:6px;">
+                <button class="danger mini-btn" id="clearTabBtn">Tab leeren</button>
+                <button class="danger mini-btn" id="clearAllTabsBtn">Alle leeren</button>
               </div>
             </div>
-            <label class="check-label">
-              <input type="checkbox" id="ritualEnabledCheck" checked />
-              <span>Preise im Ritual-Fenster automatisch einblenden (zählt nicht ins Stash-Summary)</span>
-            </label>
-            <div class="ritual-meta" id="ritualRoiStatus">
-              Nicht konfiguriert — ziehe den 2. Bereich über dein PoE2 Ritual-Fenster.
+            <div class="search-bar">
+              <input
+                type="text"
+                id="itemSearchInput"
+                placeholder="Item in allen Tabs suchen (z. B. Annul, Omen, Catalyst)..."
+                aria-label="Item in allen Tabs suchen"
+              />
+              <button type="button" id="clearSearchBtn" class="search-clear-btn" title="Suche leeren">×</button>
+            </div>
+            <div class="subtab-bar" id="subTabBar"></div>
+            <div class="item-list" id="inspectorList"></div>
+          </aside>
+        </section>
+      </main>
+
+      <!-- VIEW 2: Bereiche & Overlay -->
+      <section id="panelAreas" class="view-panel" role="tabpanel" aria-labelledby="navTabAreas">
+        <div class="two-col-grid">
+          <!-- Left Surface: Stash ROI + Ritual ROI -->
+          <div class="surface">
+            <div class="surface-block">
+              <div class="block-head">
+                <h2>1. Bereich · Stash-Fenster (ROI)</h2>
+                <span>Special, Normal 12×12 &amp; Quad 24×24</span>
+              </div>
+              <div class="actions">
+                <button class="primary" id="roiBtn">ROI wählen</button>
+                <button id="fileScanBtn">Test-Scan (Datei)</button>
+              </div>
+              <div class="roi-readout">
+                <span class="roi-readout-val" id="kpiRoiSize">—</span>
+                <span class="mono" id="kpiRoiPos">Standard + Quad 24×24 bereit</span>
+              </div>
+              <label class="check-label">
+                <input type="checkbox" id="autoScanCheck" checked />
+                <span>Automatisch scannen &amp; speichern bei Tab- / Unter-Tab-Wechsel</span>
+              </label>
+            </div>
+
+            <div class="surface-block">
+              <div class="block-head">
+                <h2>2. Bereich · Ritual-Fenster (Gunst)</h2>
+                <span>Uniques, Omens &amp; Chase-Items</span>
+              </div>
+              <div class="actions">
+                <button id="ritualRoiBtn">Ritual-ROI wählen</button>
+                <button id="ritualScanBtn" disabled>Ritual scannen</button>
+                <button class="danger" id="clearRitualRoiBtn" style="display:none;">Löschen</button>
+              </div>
+              <div class="ritual-meta" id="ritualRoiStatus">
+                Nicht konfiguriert — ziehe den 2. Bereich über dein PoE2 Ritual-Fenster.
+              </div>
+              <label class="check-label">
+                <input type="checkbox" id="ritualEnabledCheck" checked />
+                <span>Preise im Ritual-Fenster automatisch einblenden (zählt nicht ins Stash-Summary)</span>
+              </label>
             </div>
           </div>
-          <div class="diag-box" id="diagBox">
-            <img id="diagThumb" class="diag-thumb" alt="Letzter Scan-Ausschnitt" />
-            <div class="diag-meta">
-              <div class="diag-line" id="diagLine1">Noch kein Live-Scan durchgeführt.</div>
-              <div class="diag-line" id="diagLine2">Klicke „ROI wählen“ und danach „Scannen“, um den erfassten Bereich zu prüfen.</div>
-              <div class="diag-hint" id="diagHint">Tipp: PoE2 auf „Fenster (Vollbild)“ stellen — dieses Fenster wird beim Scannen automatisch kurz ausgeblendet.</div>
+
+          <!-- Right Surface: Overlay Controls + Scan Diagnostics -->
+          <div class="surface">
+            <div class="surface-block">
+              <div class="block-head">
+                <h2>Live-Overlay &amp; Hotkey</h2>
+                <span>Direkt über PoE2</span>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">Overlay-Mindestwert &amp; Status</div>
+                  <div class="setting-desc">Filtert günstige Items direkt im Spiel aus</div>
+                </div>
+                <div class="actions">
+                  <select id="minDisplaySelect" class="display-select" aria-label="Mindestwert für Overlay-Preise">
+                    <option value="0">Alle Preise anzeigen</option>
+                    <option value="0.05">Ab 0,05 div</option>
+                    <option value="0.1">Ab 0,10 div</option>
+                    <option value="0.25">Ab 0,25 div</option>
+                    <option value="0.5">Ab 0,50 div</option>
+                    <option value="1">Ab 1,00 div</option>
+                  </select>
+                  <button id="overlayToggleBtn" title="Live-Overlay pausieren oder wieder aktivieren">Overlay aktiv</button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">Top 15 Summary-Hotkey</div>
+                  <div class="setting-desc">Frei ziehbar auf dem Spiel-Monitor</div>
+                </div>
+                <div class="actions">
+                  <span class="hotkey-box" id="hotkeyDisplay">F9</span>
+                  <button id="recordHotkeyBtn">Taste belegen</button>
+                  <button id="resetSummaryPosBtn" title="Summary wieder mittig auf dem Spiel-Monitor platzieren">Zentrieren</button>
+                </div>
+              </div>
+
+              <label class="check-label">
+                <input type="checkbox" id="summaryAutoShowCheck" />
+                <span>Summary automatisch beim Öffnen des Stash einblenden</span>
+              </label>
+            </div>
+
+            <div class="surface-block" id="diagBox">
+              <div class="block-head">
+                <h2>Letzte Scan-Diagnose</h2>
+                <span>Live-Ausschnitt</span>
+              </div>
+              <div class="diag-row">
+                <img id="diagThumb" class="diag-thumb" alt="Letzter Scan-Ausschnitt" />
+                <div class="diag-meta">
+                  <div class="diag-line" id="diagLine1">Noch kein Live-Scan durchgeführt.</div>
+                  <div class="diag-line" id="diagLine2">Klicke „ROI wählen“ und danach „Scannen“, um den Bereich zu prüfen.</div>
+                  <div class="diag-hint" id="diagHint">Tipp: PoE2 auf „Fenster (Vollbild)“ stellen — dieses Fenster wird beim Scannen automatisch kurz ausgeblendet.</div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
+      </section>
 
-        <div class="panel">
-          <div class="section-head" style="margin-bottom:0;">
-            <h2>Auto-Updater</h2>
-            <span id="updaterModeTag">Automatisch</span>
-          </div>
-          <div class="panel-row">
-            <label class="check-label">
-              <input type="checkbox" id="autoUpdateCheck" checked />
-              <span>Beim Start &amp; alle 30 Min automatisch prüfen, laden &amp; installieren</span>
-            </label>
-            <div class="actions">
-              <button id="checkUpdateBtn">Prüfen</button>
-              <button class="primary" id="installUpdateBtn" style="display:none;">Update installieren</button>
+      <!-- VIEW 3: Einstellungen -->
+      <section id="panelSettings" class="view-panel" role="tabpanel" aria-labelledby="navTabSettings">
+        <div class="two-col-grid">
+          <!-- Left Surface: Monitor & poe.ninja League -->
+          <div class="surface">
+            <div class="surface-block">
+              <div class="block-head">
+                <h2>Spiel-Monitor &amp; Liga</h2>
+                <span>poe.ninja Live-Preise</span>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <label for="displaySelect" class="setting-label">Spiel-Monitor</label>
+                  <div class="setting-desc">Monitor, auf dem Path of Exile 2 läuft</div>
+                </div>
+                <select id="displaySelect" class="display-select" aria-label="Spiel-Monitor auswählen">
+                  <option value="">Primärmonitor</option>
+                </select>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <label for="leagueSelect" class="setting-label">poe.ninja Liga</label>
+                  <div class="setting-desc">Standardmäßig automatisch auf die aktive Liga gestellt</div>
+                </div>
+                <select id="leagueSelect" class="display-select" aria-label="poe.ninja Liga auswählen">
+                  <option value="__auto__">Auto (Aktive Liga)</option>
+                </select>
+              </div>
+
+              <div class="setting-row" style="padding-top:6px;border-top:1px solid #1a1f2c;">
+                <div class="setting-desc">Preiskatalog wird stündlich in Divine synchronisiert.</div>
+                <button id="refreshBtn">Preise jetzt syncen</button>
+              </div>
             </div>
           </div>
-          <div class="update-status" id="updateStatusText">
-            Prüft beim App-Start automatisch auf neue Versionen und installiert diese selbstständig.
+
+          <!-- Right Surface: Auto-Updater -->
+          <div class="surface">
+            <div class="surface-block">
+              <div class="block-head">
+                <h2>Auto-Updater</h2>
+                <span id="updaterModeTag">Automatisch</span>
+              </div>
+
+              <div class="setting-row">
+                <label class="check-label">
+                  <input type="checkbox" id="autoUpdateCheck" checked />
+                  <span>Beim Start &amp; alle 30 Min automatisch prüfen, laden &amp; installieren</span>
+                </label>
+              </div>
+
+              <div class="actions">
+                <button id="checkUpdateBtn">Jetzt prüfen</button>
+                <button class="primary" id="installUpdateBtn" style="display:none;">Update installieren</button>
+              </div>
+
+              <div class="update-status" id="updateStatusText">
+                Prüft beim App-Start automatisch auf neue Versionen und installiert diese selbstständig.
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -753,6 +989,30 @@
       let itemSearchQuery = '';
       let clearAllArmed = false;
       let clearAllArmTimer = null;
+
+      // 3-View Workspace Tab Navigation
+      const viewTabButtons = Array.from(document.querySelectorAll('.view-tab-btn'));
+      const viewPanels = {
+        stash: document.getElementById('panelStash'),
+        areas: document.getElementById('panelAreas'),
+        settings: document.getElementById('panelSettings'),
+      };
+
+      function activateView(viewName) {
+        const target = viewPanels[viewName] ? viewName : 'stash';
+        for (const btn of viewTabButtons) {
+          const isActive = btn.dataset.view === target;
+          btn.classList.toggle('active', isActive);
+          btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        }
+        for (const [k, panel] of Object.entries(viewPanels)) {
+          if (panel) panel.classList.toggle('active', k === target);
+        }
+      }
+
+      for (const btn of viewTabButtons) {
+        btn.onclick = () => activateView(btn.dataset.view);
+      }
 
       const itemSearchInput = document.getElementById('itemSearchInput');
       const clearSearchBtn = document.getElementById('clearSearchBtn');
@@ -927,6 +1187,27 @@
         return Number(chaosVal || 0) / Math.max(1, Number(divRate) || 1);
       }
 
+      function formatDetectionPassLabel(pass) {
+        switch (pass) {
+          case '1-linear-srgb-recovered':
+            return 'Pass 1 (HDR/Linear→sRGB korrigiert)';
+          case '2A-relaxed-tint':
+            return 'Pass 2A (HDR/Nachtmodus)';
+          case '2B-bright-fallback':
+            return 'Pass 2B (Farb-Fallback)';
+          case 'ritual-grid':
+            return 'Ritual-Grid (Präzision)';
+          case 'ritual-multi-tint':
+            return 'Ritual (Multi-Tint)';
+          case 'ritual-linear-srgb-recovered':
+            return 'Ritual (HDR→sRGB korrigiert)';
+          case 'ritual-relaxed-tint':
+            return 'Ritual (HDR/Relaxed)';
+          default:
+            return 'Pass 1 (Indigo)';
+        }
+      }
+
       function render(state) {
         if (!state) return;
         lastState = state;
@@ -944,10 +1225,10 @@
         const catCount = (p.activeCategories || []).length;
 
         document.getElementById('leagueLine').textContent =
-          `Liga: ${p.league || 'Lädt...'} · ${catCount} Kategorien aktiv · Preise in Divine · Stündlicher Sync` +
-          (p.offlineFallback ? ' · Offline-Cache aktiv' : '');
+          `Liga: ${p.league || 'Lädt...'} · ${catCount} Kategorien · Preise in Divine` +
+          (p.offlineFallback ? ' · Offline-Cache' : '');
         document.getElementById('versionTag').textContent =
-          `v${state.appVersion || '2.22.0'} · 100% Lokal`;
+          `v${state.appVersion || '2.23.0'} · 100% Lokal`;
 
         document.getElementById('kpiTotalDiv').textContent = fmtDiv(sum.grandTotalDivine || 0);
         document.getElementById('kpiTotalTabs').textContent =
@@ -981,15 +1262,15 @@
           `${fmtDiv(sum.overOneDivTotalDivine || 0)} in Summe`;
         document.getElementById('kpiCatalogCount').textContent = `${catalogCount} Items`;
         document.getElementById('kpiCatalogSub').textContent =
-          `${catCount} Kategorien live · Alle Preise in Divine`;
+          `${catCount} Kategorien live · 60 min Sync`;
 
         const r = state.config?.roi || { x: 0, y: 0, width: 0, height: 0 };
         document.getElementById('kpiRoiSize').textContent = `${r.width} × ${r.height} px`;
         document.getElementById('kpiRoiPos').textContent = state.isScanning
           ? `X ${r.x} · Y ${r.y} · Scanne...`
           : state.stashOpen
-            ? `X ${r.x} · Y ${r.y} · Stash aktiv (Overlay sichtbar)`
-            : `X ${r.x} · Y ${r.y} · Standby (Stash zu · 20 Hz Ready)`;
+            ? `X ${r.x} · Y ${r.y} · Stash aktiv`
+            : `X ${r.x} · Y ${r.y} · Standby (Stash zu)`;
 
         const statusBar = document.getElementById('statusBar');
         statusBar.className = 'status-line' + (state.lastError ? ' error' : '');
@@ -1113,14 +1394,7 @@
             diagThumb.src = diag.capturePreviewDataUrl;
             diagThumb.classList.add('visible');
           }
-          const passLabel =
-            diag.detectionPass === '1-linear-srgb-recovered'
-              ? 'Pass 1 (HDR/Linear→sRGB korrigiert)'
-              : diag.detectionPass === '2A-relaxed-tint'
-                ? 'Pass 2A (HDR/Nachtmodus)'
-                : diag.detectionPass === '2B-bright-fallback'
-                  ? 'Pass 2B (Farb-Fallback)'
-                  : 'Pass 1 (Indigo)';
+          const passLabel = formatDetectionPassLabel(diag.detectionPass);
           const durSuffix = diag.durationMs > 0 ? ` · ${diag.durationMs} ms` : '';
           diagLine1.textContent =
             `Ausschnitt: ${diag.captureWidth || 0}×${diag.captureHeight || 0}px · Slots: ${diag.detectedSlotsCount ?? 0} · Items: ${diag.matchedItemsCount ?? 0}${durSuffix}`;
@@ -1130,8 +1404,8 @@
             diagHint.className = 'diag-hint warn';
             diagHint.textContent =
               (diag.detectedSlotsCount || 0) === 0
-                ? 'Keine PoE2-Item-Slots im Vorschaubild gesehen. Prüfe oben den Spiel-Monitor, ziehe den ROI direkt über das Stash-Grid und stelle PoE2 auf „Fenster (Vollbild)“.'
-                : `${diag.detectedSlotsCount} Slots erkannt, aber keine bekannten Items zugeordnet (${diag.templatesLoadedCount || 0} Icons). Prüfe ob der Ausschnitt genau den Stash zeigt.`;
+                ? 'Keine PoE2-Item-Slots im Vorschaubild gesehen. Prüfe unter Einstellungen den Spiel-Monitor, ziehe den ROI direkt über das Grid und stelle PoE2 auf „Fenster (Vollbild)“.'
+                : `${diag.detectedSlotsCount} Slots erkannt, aber keine bekannten Items zugeordnet (${diag.templatesLoadedCount || 0} Icons). Prüfe ob der Ausschnitt genau den Stash oder das Ritual-Fenster zeigt.`;
           } else {
             diagHint.className = 'diag-hint';
             const diagTabName = diag.tabLabel || diag.tabId || 'Stash';
@@ -1178,7 +1452,14 @@
           const card = document.createElement('button');
           card.type = 'button';
           card.className = 'tab-card' + (state.activeTabId === def.id ? ' active' : '');
-          card.onclick = () => api && api.selectTab(def.id);
+          card.onclick = () => {
+            if (api && typeof api.selectTab === 'function') {
+              api.selectTab(def.id);
+            } else if (lastState) {
+              lastState.activeTabId = def.id;
+              render(lastState);
+            }
+          };
 
           const title = document.createElement('div');
           title.className = 'tab-title';
@@ -1298,7 +1579,15 @@
             btn.className = 'subtab-btn' + (activeTab.activeSubTab === sk ? ' active' : '');
             const subData = activeTab.subTabs[sk];
             btn.textContent = `${sk} (${fmtDiv(chaosToDiv(subData?.totalChaosValue || 0, divRate))})`;
-            btn.onclick = () => api && api.selectTab(state.activeTabId, sk);
+            btn.onclick = () => {
+              if (api && typeof api.selectTab === 'function') {
+                api.selectTab(state.activeTabId, sk);
+              } else if (lastState && activeTab?.subTabs?.[sk]) {
+                activeTab.activeSubTab = sk;
+                activeTab.items = activeTab.subTabs[sk].items || [];
+                renderInspector(lastState);
+              }
+            };
             subBar.appendChild(btn);
           }
         } else {
@@ -1360,6 +1649,7 @@
       }
 
       window.__renderExileLensPreview = render;
+      window.__activateExileLensView = activateView;
       if (api) {
         api.onState(render);
         api.getState().then(render);

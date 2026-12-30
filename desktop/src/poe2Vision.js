@@ -351,7 +351,7 @@ window.ExileLensVision = (() => {
       byUrl.get(entry.iconUrl).push(entry);
     }
 
-    const key = `${priceCache?.league || ''}:${byUrl.size}:v222`;
+    const key = `${priceCache?.league || ''}:${byUrl.size}:v223`;
     if (cachedKey === key && cachedBuckets && cachedBuckets.totalCount > 0) {
       return cachedBuckets;
     }
@@ -365,6 +365,7 @@ window.ExileLensVision = (() => {
         );
         const buckets = {
           square: [],
+          squareUnique: [],
           square2x2: [],
           wide: [],
           tall: [],
@@ -411,6 +412,7 @@ window.ExileLensVision = (() => {
                   String(e.name || '').toLowerCase().startsWith('omen of ')
               );
               const primaryCategory = String(entries[0]?.category || '');
+              const isUnique = primaryCategory.toLowerCase().startsWith('unique');
 
               if (bucketName === 'square' || bucketName === 'square2x2') {
                 const sc = Math.min(
@@ -456,6 +458,7 @@ window.ExileLensVision = (() => {
                   category: primaryCategory,
                   isStackable,
                   isOmen,
+                  isUnique,
                   fgStd: new Int32Array(effectiveStd),
                   fgVecStd: vc.buildNormalizedRgbVector(compData, effectiveStd),
                   fullVecStd: vc.buildNormalizedRgbVector(compData, SQ_MASK_STD),
@@ -474,6 +477,9 @@ window.ExileLensVision = (() => {
                 };
 
                 buckets[bucketName].push(tplObj);
+                if (bucketName === 'square' && isUnique) {
+                  buckets.squareUnique.push(tplObj);
+                }
                 // Keep 2x2 icons out of 1x1 Stash square matching to preserve 100% Stash precision,
                 // while square2x2 matches all 2x2 Ritual/Stash armor slots cleanly!
                 buckets.totalCount++;
@@ -510,6 +516,7 @@ window.ExileLensVision = (() => {
                   category: primaryCategory,
                   isStackable,
                   isOmen,
+                  isUnique,
                   fgOffsets: new Int32Array(fgOffsets),
                   fgVec: vc.buildNormalizedRgbVector(compData, fgOffsets),
                   fullVec: vc.buildNormalizedRgbVector(compData, spec.mask),
@@ -819,6 +826,9 @@ window.ExileLensVision = (() => {
         : vc.recognizeStackCountFromRgba(rgba, W, H, box);
       const quantity = recognized.hasDigits && recognized.quantity >= 1 ? recognized.quantity : 1;
       const isStackedSlot = Boolean(recognized.hasDigits && quantity >= 2);
+      const filigree = vc.detectUniqueCornerFiligreeFromRgba(rgba, W, H, box);
+      const hasUniqueFiligree = Boolean(filigree?.isUniqueFiligree);
+      const skipUniqueTemplates = Boolean(recognized.hasDigits && !hasUniqueFiligree);
 
       if (isRectShape) {
         const bucket = templates[box.shape] || [];
@@ -843,7 +853,7 @@ window.ExileLensVision = (() => {
             }
           }
         }
-        slotCandidates.push({ box, recognized, quantity, top });
+        slotCandidates.push({ box, recognized, quantity, hasUniqueFiligree, top });
       } else {
         const useQuadMask = Boolean(box.isSmallQuad);
         // In Ritual, score BOTH Full (clean unstacked icons) AND Std (protects against top-left '1' Omen digits
@@ -893,6 +903,7 @@ window.ExileLensVision = (() => {
           for (let t = 0; t < poolTpls.length; t++) {
             const tpl = poolTpls[t];
             if (isStackedSlot && !tpl.isStackable) continue;
+            if (skipUniqueTemplates && tpl.isUnique) continue;
             const tplFull = useQuadMask
               ? tpl.fullVecQuad
               : useFullMask
@@ -1043,9 +1054,10 @@ window.ExileLensVision = (() => {
           }));
         };
 
-        // Dedicated 2x2 bucket priority in Ritual: match confirmed 2x2 slots against pure 2x2
-        // Unique Helmets/Gloves/Boots/Shields FIRST (zero 1x1 clutter stealing finePool or rawMargin!),
-        // falling back to 1x1 square templates only if no 2x2 candidate reaches 0.50!
+        // Dedicated 2x2 & 1x1 Unique filigree bucket priority in Ritual:
+        // - 2x2 slots match pure 2x2 Unique Helmets/Gloves/Boots/Shields FIRST.
+        // - 1x1 slots with PoE2 burnt-orange Unique corner filigree match pure 1x1 Uniques
+        //   (Rings/Amulets/Jewels) FIRST — zero Currency/Rune/Essence/Omen clutter!
         let top4;
         if (mode === 'ritual' && box.isLarge2x2 && templates.square2x2.length > 0) {
           top4 = scoreSquarePool(templates.square2x2);
@@ -1062,10 +1074,22 @@ window.ExileLensVision = (() => {
           (Number(box.hu) || 0) >= 1.32
         ) {
           top4 = scoreSquarePool([...templates.square2x2, ...templates.square]);
+        } else if (
+          mode === 'ritual' &&
+          hasUniqueFiligree &&
+          templates.squareUnique.length > 0
+        ) {
+          top4 = scoreSquarePool(templates.squareUnique);
+          if (!top4[0] || top4[0].score < 0.52) {
+            const fallbackTop = scoreSquarePool(templates.square);
+            if (fallbackTop[0] && (!top4[0] || fallbackTop[0].score > top4[0].score + 0.03)) {
+              top4 = fallbackTop;
+            }
+          }
         } else {
           top4 = scoreSquarePool(templates.square);
         }
-        slotCandidates.push({ box, recognized, quantity, top: top4 });
+        slotCandidates.push({ box, recognized, quantity, hasUniqueFiligree, top: top4 });
       }
     }
 
@@ -1104,7 +1128,7 @@ window.ExileLensVision = (() => {
     const divRate = Math.max(1, Number(priceCache?.divineToChaos) || 1);
 
     for (let i = 0; i < slotCandidates.length; i++) {
-      const { box, recognized, quantity, top } = slotCandidates[i];
+      const { box, recognized, quantity, hasUniqueFiligree, top } = slotCandidates[i];
       if (!top || top.length === 0) continue;
 
       let ranked = top;
@@ -1153,10 +1177,16 @@ window.ExileLensVision = (() => {
         box.shape === 'tall2x3' ||
         box.shape === 'tall2x4' ||
         Boolean(box.isLarge2x2);
+      const isUniqueCategory = Boolean(
+        best.tpl.isUnique || String(best.tpl.category || '').toLowerCase().startsWith('unique')
+      );
+      const isChaseItem = Boolean(
+        Array.isArray(best.tpl.entries) &&
+          best.tpl.entries.some((e) => /^(headhunter|mageblood)$/i.test(String(e?.name || '').trim()))
+      );
       const isRitualOmen = Boolean(mode === 'ritual' && best.tpl.isOmen);
       const isRitualUnique = Boolean(
-        mode === 'ritual' &&
-          (isMultiCellUnique || String(best.tpl.category || '').toLowerCase().startsWith('unique'))
+        mode === 'ritual' && (isMultiCellUnique || isUniqueCategory)
       );
 
       const colorEval = vc.evaluateColorCompatibility(best.slotColorSig, best.tplColorSig, {
@@ -1183,6 +1213,10 @@ window.ExileLensVision = (() => {
         isMultiCellUnique,
         isRitualUnique,
         isRitualOmen,
+        isUniqueCategory,
+        isChaseItem,
+        hasUniqueFiligree: Boolean(hasUniqueFiligree),
+        hasDigits: Boolean(recognized.hasDigits),
         matchesConsensusTab,
         sameTabRunnerUp,
         sameCategoryRunnerUp,

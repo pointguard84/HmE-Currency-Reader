@@ -3182,3 +3182,180 @@ test('v2.22.0 anti-flicker & Unique matching: hover-tooltip hold, 1x1 Ritual Uni
   assert.equal(/pendingRefill/.test(visionJs), true, 'poe2Vision.js must run gentle background refill for rate-limited web.poecdn.com Unique icons');
   assert.equal(/const maxConcurrent = isPoeCdn \? 4 : 16;/.test(mainCjs), true, 'main.cjs must throttle web.poecdn.com concurrency to 4');
 });
+
+test('visionCore v2.23.0: detectUniqueCornerFiligreeFromRgba separates real PoE2 Uniques from Omens and Stash slots with 0% false positives', () => {
+  const fs = require('fs');
+  const path = require('path');
+
+  const ritPath = path.resolve(__dirname, '..', '..', 'public', 'assets', 'aistudio', 'image_93ad7424.png');
+  if (fs.existsSync(ritPath)) {
+    const img = decodePngRgbaSync(ritPath);
+    const det = visionCore.detectRitualSlotsFromRgba(img.rgba, img.width, img.height);
+    assert.equal(det.slots.length, 9, `Expected 9 slots in real Ritual screenshot, got ${det.slots.length}`);
+    let uniqueFiligreeHits = 0;
+    let nonUniqueHits = 0;
+    for (const box of det.slots) {
+      const f = visionCore.detectUniqueCornerFiligreeFromRgba(img.rgba, img.width, img.height, box);
+      if (f.isUniqueFiligree) uniqueFiligreeHits++;
+      else nonUniqueHits++;
+    }
+    assert.equal(uniqueFiligreeHits, 7, `Expected 7/7 real Uniques with burnt-orange corner filigree, got ${uniqueFiligreeHits}`);
+    assert.equal(nonUniqueHits, 2, `Expected 2/2 real Omens without Unique corner filigree, got ${nonUniqueHits}`);
+  }
+
+  // Zero false Unique-filigree positives on real Currency & Essence Stash tabs
+  for (const name of ['image_9cf29905.png', 'image_a2db819a.png']) {
+    const p = path.resolve(__dirname, '..', '..', 'public', 'assets', 'aistudio', name);
+    if (!fs.existsSync(p)) continue;
+    const img = decodePngRgbaSync(p);
+    const det = visionCore.detectOccupiedSlotsFromRgba(img.rgba, img.width, img.height);
+    assert.ok(det.slots.length >= 25, `Expected occupied Stash slots in ${name}`);
+    let falseUniqueCount = 0;
+    for (const box of det.slots) {
+      if (visionCore.detectUniqueCornerFiligreeFromRgba(img.rgba, img.width, img.height, box).isUniqueFiligree) {
+        falseUniqueCount++;
+      }
+    }
+    assert.equal(falseUniqueCount, 0, `Expected 0 false Unique filigree hits in ${name}, got ${falseUniqueCount}`);
+  }
+});
+
+test('visionCore v2.23.0: anti-false-positive gates block Rare-to-Unique, fake Chase Belts, unstacked Ritual Rares & noisy Stash', () => {
+  // 1) Random Rare Heavy Belt lacking Unique filigree MUST NEVER trigger Headhunter/Mageblood banner!
+  const fakeChase = visionCore.evaluateTemplateMatchConfidence({
+    mode: 'ritual',
+    slotTint: 'indigo',
+    isMultiCellUnique: true,
+    isRitualUnique: true,
+    isUniqueCategory: true,
+    isChaseItem: true,
+    hasUniqueFiligree: false,
+    fgScore: 0.66,
+    fullScore: 0.64,
+    gradScore: 0.45,
+    rawScore: 0.67,
+    rawMargin: 0.09,
+    chromaDist: 0.12,
+    colorCompatible: true,
+  });
+  assert.equal(fakeChase.accepted, false);
+  assert.equal(fakeChase.reason, 'chase-item-missing-filigree');
+
+  // Genuine Headhunter/Mageblood WITH Unique filigree & strong scores MUST pass!
+  const realChase = visionCore.evaluateTemplateMatchConfidence({
+    mode: 'ritual',
+    slotTint: 'indigo',
+    isMultiCellUnique: true,
+    isRitualUnique: true,
+    isUniqueCategory: true,
+    isChaseItem: true,
+    hasUniqueFiligree: true,
+    fgScore: 0.86,
+    fullScore: 0.84,
+    gradScore: 0.62,
+    rawScore: 0.82,
+    rawMargin: 0.18,
+    chromaDist: 0.07,
+    colorCompatible: true,
+  });
+  assert.equal(realChase.accepted, true);
+
+  // 2) Rare non-filigree 2x3 Body Armour scoring 0.65 MUST be rejected as Unique
+  const rareArmour = visionCore.evaluateTemplateMatchConfidence({
+    mode: 'ritual',
+    slotTint: 'indigo',
+    isMultiCellUnique: true,
+    isRitualUnique: true,
+    isUniqueCategory: true,
+    hasUniqueFiligree: false,
+    fgScore: 0.66,
+    fullScore: 0.65,
+    gradScore: 0.44,
+    rawScore: 0.65,
+    rawMargin: 0.09,
+    chromaDist: 0.13,
+    colorCompatible: true,
+  });
+  assert.equal(rareArmour.accepted, false);
+  assert.equal(rareArmour.reason, 'unique-missing-filigree');
+
+  // Ultra-high-confidence Unique (0.86+) still passes even if filigree occluded
+  const occludedUnique = visionCore.evaluateTemplateMatchConfidence({
+    mode: 'ritual',
+    slotTint: 'indigo',
+    isMultiCellUnique: true,
+    isRitualUnique: true,
+    isUniqueCategory: true,
+    hasUniqueFiligree: false,
+    fgScore: 0.88,
+    fullScore: 0.86,
+    gradScore: 0.64,
+    rawScore: 0.85,
+    rawMargin: 0.22,
+    chromaDist: 0.06,
+    colorCompatible: true,
+  });
+  assert.equal(occludedUnique.accepted, true);
+
+  // 3) Unstacked non-Unique, non-Omen 1x1 Ritual Rare (e.g. Rare Ring matching Currency at 0.58) is rejected
+  const unstackedRare = visionCore.evaluateTemplateMatchConfidence({
+    mode: 'ritual',
+    slotTint: 'indigo',
+    isRitualUnique: false,
+    isRitualOmen: false,
+    hasDigits: false,
+    fgScore: 0.55,
+    fullScore: 0.54,
+    gradScore: 0.35,
+    rawScore: 0.58,
+    rawMargin: 0.05,
+    chromaDist: 0.12,
+    colorCompatible: true,
+  });
+  assert.equal(unstackedRare.accepted, false);
+  assert.equal(unstackedRare.reason, 'low-ritual-unstacked-score');
+
+  // 4) Unconstrained Stash slot with middling score (0.56) is rejected after tightening
+  const noisyStash = visionCore.evaluateTemplateMatchConfidence({
+    mode: 'stash',
+    matchesConsensusTab: false,
+    fgScore: 0.54,
+    fullScore: 0.53,
+    gradScore: 0.38,
+    rawScore: 0.56,
+    rawMargin: 0.16,
+    chromaDist: 0.10,
+    colorCompatible: true,
+  });
+  assert.equal(noisyStash.accepted, false);
+});
+
+test('v2.23.0 UI clarity & architecture invariants: 3-tab Control Center, clean Web Portal & Unique filigree routing', () => {
+  const fs = require('fs');
+  const path = require('path');
+
+  const visionJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'poe2Vision.js'), 'utf8');
+  const controlHtml = fs.readFileSync(path.join(__dirname, '..', 'src', 'control.html'), 'utf8');
+  const appTsx = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'App.tsx'), 'utf8');
+
+  // poe2Vision.js invariants
+  assert.equal(/squareUnique:\s*\[\]/.test(visionJs), true);
+  assert.equal(/detectUniqueCornerFiligreeFromRgba/.test(visionJs), true);
+  assert.equal(/skipUniqueTemplates/.test(visionJs), true);
+  assert.equal(/isChaseItem/.test(visionJs), true);
+
+  // control.html 3-tab workspace & Ritual pass labels (no hidden repo/branch exposure)
+  assert.equal(/id="navTabStash"/.test(controlHtml), true);
+  assert.equal(/id="navTabAreas"/.test(controlHtml), true);
+  assert.equal(/id="navTabSettings"/.test(controlHtml), true);
+  assert.equal(/ritual-grid/.test(controlHtml), true);
+  assert.equal(/ritual-multi-tint/.test(controlHtml), true);
+  assert.equal(/ritual-linear-srgb-recovered/.test(controlHtml), true);
+  assert.equal(/pointguard84|HmE-Currency-Reader|gitRepoInput|gitBranchInput/.test(controlHtml), false);
+
+  // Web Portal clean top bar (zero AI-slop Sparkles icon, clean geometric SVG lens mark)
+  assert.equal(/Sparkles/.test(appTsx), false);
+  assert.equal(/aria-label="Hauptnavigation"/.test(appTsx), true);
+  assert.equal(/pointguard84|HmE-Currency-Reader/.test(appTsx), false);
+});
+
