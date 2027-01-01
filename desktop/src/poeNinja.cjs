@@ -1,6 +1,6 @@
 'use strict';
 
-const POE_NINJA_USER_AGENT = 'ExileLens-PoE2-Desktop/2.24.0 (+https://poe.ninja/poe2)';
+const POE_NINJA_USER_AGENT = 'ExileLens-PoE2-Desktop/2.25.0 (+https://poe.ninja/poe2)';
 const POE2_SCOUT_API_BASE = 'https://api.poe2scout.com/poe2';
 const TRUSTED_ICON_HOSTS = new Set(['assets.poe.ninja', 'web.poecdn.com', 'poe.ninja']);
 const ALLOWED_LEAGUE_RE = /^[a-zA-Z0-9 _'-]{1,64}$/;
@@ -42,6 +42,7 @@ const CORE_EXCHANGE_CATEGORIES = [
   'Essences',
   'Expedition',
   'Verisium',
+  'Forgemarks',
 ];
 
 /**
@@ -59,6 +60,8 @@ const FUTURE_LEAGUE_EXCHANGE_PROBES = [
   'Waystones',
   'Ultimatum',
   'Incursion',
+  'Vaal',
+  'VaultKeys',
   'Sanctum',
   'Mirage',
   'Omens',
@@ -171,8 +174,14 @@ function mapCategoryToTabId(category, itemName = '') {
   const n = String(itemName || '').toLowerCase();
 
   if (c === 'currency') return { tabId: 'currency', subTab: 'Standard' };
-  if (c === 'uniquetablets' || c === 'tablets' || c === 'precursortablets') {
+  if (c === 'forgemarks' || c === 'forgemark') return { tabId: 'currency', subTab: 'Forgemarks' };
+  if (c === 'vaal') return { tabId: 'currency', subTab: 'Vaal Infusers' };
+  if (c === 'incursion') return { tabId: 'currency', subTab: 'Incursion' };
+  if (c === 'uniquetablets' || c === 'tablets' || c === 'precursortablets' || c === 'map' || c === 'maps') {
     return { tabId: 'fragments', subTab: 'Tablets' };
+  }
+  if (c === 'vaultkeys' || c === 'reliquarykeys' || n.includes('reliquary key')) {
+    return { tabId: 'fragments', subTab: 'Reliquary Keys' };
   }
   if (
     c === 'expedition' ||
@@ -194,7 +203,10 @@ function mapCategoryToTabId(category, itemName = '') {
     }
     return { tabId: 'augments', subTab: 'Runes' };
   }
-  if (c === 'soulcores') return { tabId: 'augments', subTab: 'Soul Cores' };
+  if (c === 'soulcores' || (c === 'ultimatum' && n.includes('soul core'))) {
+    return { tabId: 'augments', subTab: 'Soul Cores' };
+  }
+  if (c === 'ultimatum') return { tabId: 'fragments', subTab: 'Ultimatum' };
   if (c === 'idols' || c === 'talismans' || c === 'augments' || c === 'socketables') {
     return { tabId: 'augments', subTab: c === 'idols' ? 'Idols' : category };
   }
@@ -222,7 +234,9 @@ function mapCategoryToTabId(category, itemName = '') {
   if (n.includes('essence')) return { tabId: 'essence', subTab: 'Essences' };
   if (n.includes('catalyst') || n.includes('breach')) return { tabId: 'breach', subTab: 'Catalysts & Splinters' };
   if (n.includes('omen')) return { tabId: 'ritual', subTab: 'Omens & Audience' };
-  if (n.includes('rune') || n.includes('soul core') || n.includes('idol')) return { tabId: 'augments', subTab: 'Runes' };
+  if (n.includes('rune') || n.includes('soul core') || n.includes('idol') || n.includes('talisman')) {
+    return { tabId: 'augments', subTab: 'Runes' };
+  }
   if (n.includes('gem')) return { tabId: 'gems', subTab: 'Uncut Gems' };
   return { tabId: 'stash', subTab: category || 'Sonstige' };
 }
@@ -385,14 +399,29 @@ function parseStashItemOverview(payload, descriptor, fallbackDivineToChaos = 1) 
 
 const POE2_SCOUT_PLACEHOLDER_RE = /^(incomplete|currency|\[unused\]|test\b|placeholder\b)/i;
 
+function toPascalCategory(rawCat) {
+  const s = String(rawCat || '').trim();
+  if (!s) return '';
+  return s
+    .split(/[^a-zA-Z0-9]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join('');
+}
+
 function mapPoe2ScoutCategory(rawCat, itemName = '') {
   const c = String(rawCat || '').toLowerCase().trim();
   const n = String(itemName || '').toLowerCase();
   if (c === 'currency') return 'Currency';
+  if (c === 'forgemarks' || c === 'forgemark') return 'Forgemarks';
+  if (c === 'vaal') return 'Vaal';
+  if (c === 'incursion') return 'Incursion';
+  if (c === 'vaultkeys' || c === 'reliquarykeys' || n.includes('reliquary key')) return 'VaultKeys';
   if (c === 'fragments' || c === 'fragment') return 'Fragments';
   if (c === 'runes' || c === 'rune') return 'Runes';
-  if (c === 'soulcores' || c === 'soulcore') return 'SoulCores';
-  if (c === 'idols' || c === 'idol' || c === 'talismans') return 'Idols';
+  if (c === 'soulcores' || c === 'soulcore' || (c === 'ultimatum' && n.includes('soul core'))) return 'SoulCores';
+  if (c === 'idols' || c === 'idol') return 'Idols';
+  if (c === 'talismans' || c === 'talisman') return 'Talismans';
   if (c === 'uncutgems' || c === 'gems') return 'UncutGems';
   if (c === 'lineagesupportgems') return 'LineageSupportGems';
   if (c === 'breach' || c === 'catalysts') return 'Breach';
@@ -400,7 +429,8 @@ function mapPoe2ScoutCategory(rawCat, itemName = '') {
   if (c === 'abyss') return 'Abyss';
   if (c === 'delirium' || c === 'emotions') return 'Delirium';
   if (c === 'essences' || c === 'essence') return 'Essences';
-  if (c === 'expedition' || c === 'verisium') return 'Expedition';
+  if (c === 'expedition') return 'Expedition';
+  if (c === 'verisium') return 'Verisium';
   if (c === 'weapon' || c === 'weapons' || c === 'uniqueweapon' || c === 'uniqueweapons') return 'UniqueWeapons';
   if (c === 'armour' || c === 'armours' || c === 'armor' || c === 'uniquearmour' || c === 'uniquearmours') return 'UniqueArmours';
   if (c === 'accessory' || c === 'accessories' || c === 'uniqueaccessory' || c === 'uniqueaccessories' || c === 'uniquebelt' || c === 'uniquering' || c === 'uniqueamulet') return 'UniqueAccessories';
@@ -408,9 +438,44 @@ function mapPoe2ScoutCategory(rawCat, itemName = '') {
   if (c === 'charm' || c === 'charms' || c === 'uniquecharm' || c === 'uniquecharms') return 'UniqueCharms';
   if (c === 'jewel' || c === 'jewels' || c === 'uniquejewel' || c === 'uniquejewels') return 'UniqueJewels';
   if (c === 'sanctum' || c === 'relic' || c === 'relics' || c === 'uniquerelic' || c === 'uniquesanctumrelics') return 'UniqueSanctumRelics';
-  if (c === 'tablet' || c === 'tablets' || c === 'uniquetablet' || c === 'uniquetablets') return 'UniqueTablets';
-  if (c === 'ultimatum' || c === 'waystone' || c === 'waystones') return 'Fragments';
-  return rawCat || 'UniqueAccessories';
+  if (c === 'tablet' || c === 'tablets' || c === 'uniquetablet' || c === 'uniquetablets' || c === 'map' || c === 'maps') {
+    return 'UniqueTablets';
+  }
+  if (c === 'waystone' || c === 'waystones') return 'Waystones';
+  if (c === 'ultimatum') return 'Fragments';
+  // Preserve dynamically discovered future-league categories cleanly as PascalCase!
+  const pascal = toPascalCategory(rawCat);
+  return pascal || 'Currency';
+}
+
+/**
+ * Derives candidate poe.ninja overview category names from live poe2scout `CategoryApiId` slugs
+ * so brand-new future PoE2 league mechanics (like `forgemarks` -> `Forgemarks`) are discovered
+ * and indexed automatically without hardcoding!
+ */
+function derivePoeNinjaProbeCandidatesFromScout(scoutCategories, alreadyProbedSet = new Set()) {
+  const probedLower = new Set(Array.from(alreadyProbedSet).map((s) => String(s || '').toLowerCase()));
+  const candidates = [];
+  const seen = new Set();
+  const skipKnownNonNinja = new Set(['accessory', 'armour', 'weapon', 'flask', 'jewel', 'sanctum', 'map']);
+
+  for (const raw of Array.isArray(scoutCategories) ? scoutCategories : []) {
+    const slug = String(raw || '').trim();
+    if (!slug) continue;
+    const lower = slug.toLowerCase();
+    if (skipKnownNonNinja.has(lower)) continue;
+
+    const mapped = mapPoe2ScoutCategory(slug, '');
+    const pascal = toPascalCategory(slug);
+    for (const cand of [mapped, pascal]) {
+      if (!cand || !ALLOWED_CATEGORY_RE.test(cand)) continue;
+      const cl = cand.toLowerCase();
+      if (probedLower.has(cl) || seen.has(cl)) continue;
+      seen.add(cl);
+      candidates.push(cand);
+    }
+  }
+  return candidates;
 }
 
 /**
@@ -494,18 +559,39 @@ function parsePoe2ScoutItems(itemsPayload, refCurrenciesPayload, fallbackDivineT
 async function fetchPoe2ScoutSnapshot(leagueOverride = null, fallbackDivineToChaos = 1) {
   let league = leagueOverride && ALLOWED_LEAGUE_RE.test(leagueOverride) ? leagueOverride : null;
   let leagues = [];
+  let leagueDivineToChaos = fallbackDivineToChaos;
   try {
     const rawLeagues = await fetchJson(`${POE2_SCOUT_API_BASE}/Leagues`, 6500);
     if (Array.isArray(rawLeagues)) {
-      leagues = rawLeagues.map((l) => ({
-        id: l.Name || l.name || l.id,
-        name: l.Name || l.name || l.id,
-      }));
+      leagues = rawLeagues
+        .map((l) => {
+          const name = String(l?.Value || l?.Name || l?.name || l?.id || '').trim();
+          return {
+            id: name,
+            name,
+            isCurrent: Boolean(l?.IsCurrent),
+            divinePrice: Number(l?.DivinePrice) || 0,
+            chaosDivinePrice: Number(l?.ChaosDivinePrice) || 0,
+          };
+        })
+        .filter((l) => l.name);
       if (league) {
-        const match = leagues.find((l) => String(l.name || '').toLowerCase() === league.toLowerCase());
-        if (match?.name) league = match.name;
+        const match = leagues.find((l) => l.name.toLowerCase() === league.toLowerCase());
+        if (match) {
+          league = match.name;
+          if (match.chaosDivinePrice > 1) leagueDivineToChaos = match.chaosDivinePrice;
+        }
       } else {
-        league = selectActiveLeague(leagues);
+        const currentSc = leagues.find((l) => {
+          const nl = l.name.toLowerCase();
+          return l.isCurrent && !nl.startsWith('hc ') && !nl.includes('hardcore') && !nl.includes('ssf');
+        });
+        if (currentSc) {
+          league = currentSc.name;
+          if (currentSc.chaosDivinePrice > 1) leagueDivineToChaos = currentSc.chaosDivinePrice;
+        } else {
+          league = selectActiveLeague(leagues);
+        }
       }
     }
   } catch {
@@ -522,8 +608,16 @@ async function fetchPoe2ScoutSnapshot(leagueOverride = null, fallbackDivineToCha
     throw new Error('poe2scout Items endpoint unavailable');
   }
 
+  const discoveredCategories = Array.from(
+    new Set(
+      itemsRes.value
+        .map((it) => String(it?.CategoryApiId || it?.Category || '').trim())
+        .filter(Boolean)
+    )
+  );
+
   const refs = refsRes.status === 'fulfilled' ? refsRes.value : [];
-  const parsed = parsePoe2ScoutItems(itemsRes.value, refs, fallbackDivineToChaos);
+  const parsed = parsePoe2ScoutItems(itemsRes.value, refs, leagueDivineToChaos);
   const prices = {};
   for (const e of parsed.entries) {
     const key = normalizeKey(e.name);
@@ -533,10 +627,11 @@ async function fetchPoe2ScoutSnapshot(leagueOverride = null, fallbackDivineToCha
 
   return {
     league: league || 'Standard',
-    leagues,
+    leagues: leagues.map(({ id, name }) => ({ id, name })),
     divineToChaos: parsed.divineToChaos,
     entries: parsed.entries,
     prices,
+    discoveredCategories,
   };
 }
 
@@ -562,6 +657,8 @@ async function fetchPoeNinjaSnapshot(leagueOverride = null, options = {}) {
 
   const prices = {};
   const activeCategories = [];
+  const discoveredCategories = [];
+  const probedCategories = new Set(['Currency', ...STASH_ITEM_CATEGORIES.map((d) => d.type)]);
   const sources = [];
   let divineToChaos = 1;
 
@@ -589,6 +686,7 @@ async function fetchPoeNinjaSnapshot(leagueOverride = null, options = {}) {
           ...extraCustom,
         ])
       );
+      for (const c of allExchange) probedCategories.add(c);
 
       const exchangeResults = await Promise.allSettled(
         allExchange.map(async (cat) => {
@@ -603,6 +701,9 @@ async function fetchPoeNinjaSnapshot(leagueOverride = null, options = {}) {
       for (const r of exchangeResults) {
         if (r.status === 'fulfilled' && r.value.parsed.entries.length > 0) {
           activeCategories.push(r.value.cat);
+          if (!CORE_EXCHANGE_CATEGORIES.includes(r.value.cat)) {
+            discoveredCategories.push(r.value.cat);
+          }
           for (const e of r.value.parsed.entries) {
             prices[normalizeKey(e.name)] = e;
           }
@@ -636,39 +737,95 @@ async function fetchPoeNinjaSnapshot(leagueOverride = null, options = {}) {
     }
   }
 
-  // 4. Merge poe2scout secondary source: fills missing priced PoE2 Uniques/Relics/Runes/Jewels
-  //    AND serves as automatic live fallback if poe.ninja is temporarily unreachable!
+  // 4. Cross-source live league discovery & merge via poe2scout:
+  //    a) Discover brand-new league categories seen on poe2scout and auto-probe poe.ninja for them!
+  //    b) Merge any missing priced PoE2 league items/Uniques/Relics/Runes/Infusers/Keys
+  //       AND serve as automatic live fallback if poe.ninja is temporarily unreachable!
   const scoutSnap = await scoutPromise;
-  if (scoutSnap && scoutSnap.prices && Object.keys(scoutSnap.prices).length > 0) {
-    if (!league && scoutSnap.league) league = scoutSnap.league;
-    if (leagues.length === 0 && Array.isArray(scoutSnap.leagues)) leagues = scoutSnap.leagues;
-    if (divineToChaos <= 1 && scoutSnap.divineToChaos > 1) divineToChaos = scoutSnap.divineToChaos;
-
-    let scoutAdded = 0;
-    let scoutBackfilled = 0;
-    for (const [key, entry] of Object.entries(scoutSnap.prices)) {
-      if (!prices[key]) {
-        // Re-align divineValue against the snapshot's primary divineToChaos if needed
-        const aligned =
-          divineToChaos > 1 && entry.chaosValue > 0 && poeNinjaReachable
-            ? { ...entry, divineValue: Number((entry.chaosValue / divineToChaos).toFixed(4)) }
-            : entry;
-        prices[key] = aligned;
-        scoutAdded++;
-      } else if (!prices[key].iconUrl && entry.iconUrl) {
-        prices[key] = {
-          ...prices[key],
-          iconUrl: entry.iconUrl,
-          aspect: prices[key].aspect || entry.aspect,
-          gridW: prices[key].gridW || entry.gridW,
-          gridH: prices[key].gridH || entry.gridH,
-        };
-        scoutBackfilled++;
+  if (scoutSnap) {
+    if (
+      poeNinjaReachable &&
+      options.probeFutureCategories !== false &&
+      Array.isArray(scoutSnap.discoveredCategories) &&
+      scoutSnap.discoveredCategories.length > 0
+    ) {
+      const dynamicCandidates = derivePoeNinjaProbeCandidatesFromScout(
+        scoutSnap.discoveredCategories,
+        probedCategories
+      );
+      if (dynamicCandidates.length > 0) {
+        const dynResults = await Promise.allSettled(
+          dynamicCandidates.flatMap((cat) => [
+            (async () => {
+              const url = `https://poe.ninja/poe2/api/economy/exchange/current/overview?league=${encodeURIComponent(
+                league
+              )}&type=${encodeURIComponent(cat)}`;
+              const payload = await fetchJson(url, 6500);
+              return { kind: 'exchange', cat, parsed: parseOverview(payload, cat, divineToChaos) };
+            })(),
+            (async () => {
+              const mapped = mapCategoryToTabId(cat, '');
+              const url = `https://poe.ninja/poe2/api/economy/stash/current/item/overview?league=${encodeURIComponent(
+                league
+              )}&type=${encodeURIComponent(cat)}`;
+              const payload = await fetchJson(url, 6500);
+              return {
+                kind: 'stash',
+                cat,
+                parsed: parseStashItemOverview(
+                  payload,
+                  { type: cat, tabId: mapped.tabId, subTab: mapped.subTab, aspect: 'auto', fallbackAspect: 'square' },
+                  divineToChaos
+                ),
+              };
+            })(),
+          ])
+        );
+        for (const r of dynResults) {
+          if (r.status === 'fulfilled' && r.value.parsed.entries.length > 0) {
+            if (!activeCategories.includes(r.value.cat)) activeCategories.push(r.value.cat);
+            if (!discoveredCategories.includes(r.value.cat)) discoveredCategories.push(r.value.cat);
+            for (const e of r.value.parsed.entries) {
+              const key = normalizeKey(e.name);
+              if (r.value.kind === 'stash' && prices[key] && !shouldReplaceStashEntry(prices[key], e)) continue;
+              prices[key] = e;
+            }
+          }
+        }
       }
     }
-    if (scoutAdded > 0 || scoutBackfilled > 0 || !poeNinjaReachable) {
-      sources.push('poe2scout');
-      if (!activeCategories.includes('poe2scout')) activeCategories.push('poe2scout');
+
+    if (scoutSnap.prices && Object.keys(scoutSnap.prices).length > 0) {
+      if (!league && scoutSnap.league) league = scoutSnap.league;
+      if (leagues.length === 0 && Array.isArray(scoutSnap.leagues)) leagues = scoutSnap.leagues;
+      if (divineToChaos <= 1 && scoutSnap.divineToChaos > 1) divineToChaos = scoutSnap.divineToChaos;
+
+      let scoutAdded = 0;
+      let scoutBackfilled = 0;
+      for (const [key, entry] of Object.entries(scoutSnap.prices)) {
+        if (!prices[key]) {
+          // Re-align divineValue against the snapshot's primary divineToChaos if needed
+          const aligned =
+            divineToChaos > 1 && entry.chaosValue > 0 && poeNinjaReachable
+              ? { ...entry, divineValue: Number((entry.chaosValue / divineToChaos).toFixed(4)) }
+              : entry;
+          prices[key] = aligned;
+          scoutAdded++;
+        } else if (!prices[key].iconUrl && entry.iconUrl) {
+          prices[key] = {
+            ...prices[key],
+            iconUrl: entry.iconUrl,
+            aspect: prices[key].aspect || entry.aspect,
+            gridW: prices[key].gridW || entry.gridW,
+            gridH: prices[key].gridH || entry.gridH,
+          };
+          scoutBackfilled++;
+        }
+      }
+      if (scoutAdded > 0 || scoutBackfilled > 0 || !poeNinjaReachable) {
+        sources.push('poe2scout');
+        if (!activeCategories.includes('poe2scout')) activeCategories.push('poe2scout');
+      }
     }
   }
 
@@ -685,15 +842,83 @@ async function fetchPoeNinjaSnapshot(leagueOverride = null, options = {}) {
     prices['chaos orb'].divineValue = Number((1 / Math.max(1, divineToChaos)).toFixed(6));
   }
 
-  return {
+  const snapshot = {
     league: league || 'Standard',
     leagues,
     divineToChaos,
     activeCategories,
+    discoveredCategories,
     sources,
     prices,
     fetchedAt: new Date().toISOString(),
     offlineFallback: false,
+  };
+  snapshot.catalogFingerprint = computeCatalogFingerprint(snapshot);
+  return snapshot;
+}
+
+/**
+ * Computes a deterministic structural fingerprint of all league items + icon URLs + categories
+ * (independent of volatile prices) so adding even 1 new league item or icon automatically
+ * invalidates and refreshes the local PoE2 template cache!
+ */
+function computeCatalogFingerprint(snap) {
+  if (!snap || typeof snap !== 'object') return '';
+  const prices = snap.prices && typeof snap.prices === 'object' ? snap.prices : {};
+  const keys = Object.keys(prices).sort();
+  const parts = [String(snap.league || '')];
+  for (const k of keys) {
+    const e = prices[k];
+    parts.push(`${k}|${e?.iconUrl || ''}|${e?.category || ''}|${e?.aspect || ''}`);
+  }
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const str = parts.join('\n');
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193);
+    h2 = Math.imul(h2 ^ ch, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}:${keys.length}`;
+}
+
+/**
+ * Pure league catalog reconciliation (v2.25.0): compares previous cached snapshot against
+ * freshly fetched live league data to detect league rollovers, newly added league items,
+ * and newly discovered categories for fully automated indexing!
+ */
+function reconcileLeagueCatalog(prevSnap, nextSnap) {
+  const prevPrices = prevSnap && typeof prevSnap.prices === 'object' ? prevSnap.prices : {};
+  const nextPrices = nextSnap && typeof nextSnap.prices === 'object' ? nextSnap.prices : {};
+  const prevLeague = String(prevSnap?.league || '').trim();
+  const nextLeague = String(nextSnap?.league || '').trim();
+  const hadPreviousItems = Object.keys(prevPrices).length > 0 && prevLeague && prevLeague !== 'Lädt...';
+  const leagueChanged = Boolean(hadPreviousItems && nextLeague && prevLeague.toLowerCase() !== nextLeague.toLowerCase());
+
+  const addedItems = [];
+  for (const [key, entry] of Object.entries(nextPrices)) {
+    if (!prevPrices[key]) {
+      addedItems.push(String(entry?.name || key));
+    }
+  }
+
+  const prevCats = new Set((Array.isArray(prevSnap?.activeCategories) ? prevSnap.activeCategories : []).map((c) => String(c).toLowerCase()));
+  const nextCats = Array.isArray(nextSnap?.activeCategories) ? nextSnap.activeCategories : [];
+  const addedCategories = nextCats.filter((c) => !prevCats.has(String(c).toLowerCase()));
+
+  const prevFp = prevSnap?.catalogFingerprint || computeCatalogFingerprint(prevSnap);
+  const nextFp = nextSnap?.catalogFingerprint || computeCatalogFingerprint(nextSnap);
+
+  return {
+    leagueChanged,
+    prevLeague,
+    nextLeague,
+    addedItems,
+    addedCount: addedItems.length,
+    addedCategories,
+    totalItems: Object.keys(nextPrices).length,
+    catalogFingerprint: nextFp,
+    catalogChanged: leagueChanged || addedItems.length > 0 || prevFp !== nextFp,
   };
 }
 
@@ -728,11 +953,15 @@ module.exports = {
   parsePoecdnGridDims,
   shouldReplaceStashEntry,
   mapCategoryToTabId,
+  mapPoe2ScoutCategory,
+  derivePoeNinjaProbeCandidatesFromScout,
   selectActiveLeague,
   parseOverview,
   parseStashItemOverview,
   parsePoe2ScoutItems,
   fetchPoe2ScoutSnapshot,
   fetchPoeNinjaSnapshot,
+  computeCatalogFingerprint,
+  reconcileLeagueCatalog,
   computePriceSnapshotHash,
 };

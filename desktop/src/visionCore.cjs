@@ -2289,15 +2289,16 @@
       minEdgeDarkRatio >= 0.62 &&
       hasStashTexture;
 
-    // Tooltip-tolerant stay-open check: once a Stash window is verified open, hovering over items
-    // can display a large bright PoE2 item tooltip covering part of the panel and one border edge.
+    // Tooltip-tolerant stay-open check (v2.25.0): once a Stash window is verified open, hovering over
+    // large Rare/Unique/Tablet items (or holding Alt) can display a huge bright tooltip covering
+    // occupied indigo slots and one border edge. Never let `isHdrDarkenedGameplay` falsely close
+    // an already-open Stash while dark Stash interior/borders remain visible!
     const isStillOpen =
       isOpen ||
-      (!isHdrDarkenedGameplay &&
-        darkRatio >= 0.46 &&
-        veryBrightRatio <= 0.32 &&
-        borderDarkRatio >= 0.40 &&
-        hasStashTexture);
+      (darkRatio >= 0.38 &&
+        veryBrightRatio <= 0.42 &&
+        borderDarkRatio >= 0.32 &&
+        (hasStashTexture || darkInteriorRatio >= 0.28));
 
     // Ritual Altar Tribute window candidate (recognizes indigo, crimson unaffordable & amber deferred slots
     // while strictly rejecting bright gameplay AND bright stone/gem menus!).
@@ -2374,9 +2375,11 @@
   }
 
   /**
-   * Pure Stash watch state-machine (v2.24.0): guarantees the Stash price overlay stays
-   * 100% persistent whenever the user hovers over ANY item (small or tall 6-mod tooltip),
-   * and ONLY triggers hide/rescan when the user actually switches Stash tabs (or sub-tabs).
+   * Pure Stash watch state-machine (v2.25.0): guarantees the Stash price overlay stays
+   * 100% rock-solid whenever the user hovers over ANY item (small, edge, top-row, or giant
+   * Alt-compare tooltip!), using BOTH tooltip geometry AND anchored-item invariance
+   * (if other overlaid Stash items are still visibly sitting in their slots, the user is
+   * mathematically still inside the exact same Stash tab!).
    */
   function evaluateStashWatchDelta({
     cmpPost = null,
@@ -2384,19 +2387,51 @@
     slotCheck = null,
     committedItemCount = 0,
   } = {}) {
-    const tabChanged = Boolean(cmpPost?.isTabSwitch && cmpPre?.isTabSwitch);
-    if (tabChanged) {
-      return { action: 'tab-switch', reason: 'full-tab-switch' };
-    }
-
     const slotsChanged = Boolean(slotCheck?.slotsChanged);
     const isLocalizedCluster = Boolean(slotCheck?.isLocalizedCluster);
     const isTooltipLikely = Boolean(cmpPost?.isTooltipLikely);
     const changedQuads = Number(slotCheck?.changedQuads) || 0;
+    const totalChecked = Number(slotCheck?.totalChecked) || 0;
     const changedCount = Number(slotCheck?.changedCount) || 0;
+    const unchangedSlots = Math.max(0, totalChecked - changedCount);
     const slotRatio = Number(slotCheck?.ratio) || 0;
     const changedCells = Number(cmpPost?.changedCells) || 0;
+    const unchangedCells = Number(cmpPost?.unchangedCells) || 0;
     const sigQuads = Number(cmpPost?.changedQuadrants) || 0;
+    const blocksChanged = Number(cmpPost?.blocksChanged) || 0;
+
+    // ANCHORED-ITEMS INVARIANT (v2.25.0):
+    // When >= 4 items are overlaid on the current Stash tab and at least 2 of them (>= 28%)
+    // are STILL sitting untouched in their exact pixel slots, the user is 100% STILL IN THE
+    // SAME STASH TAB — even if a gigantic top-row/edge/Alt tooltip tripped `isTabSwitch`!
+    const anchoredItemsStillIntact =
+      totalChecked >= 4 && unchangedSlots >= 2 && slotRatio < 0.72;
+    if (anchoredItemsStillIntact) {
+      if (isTooltipLikely || Boolean(cmpPost?.isChanged) || changedCount > 0) {
+        return { action: 'hover-hold', reason: 'anchored-items-intact' };
+      }
+      return { action: 'steady', reason: 'unchanged' };
+    }
+
+    // Sparse tab (2-3 items): if at least 1 overlaid item is still intact AND over 35% of the
+    // Stash panel is still pixel-identical, a huge hover tooltip is covering the other 1-2 items.
+    const sparseAnchorIntact =
+      totalChecked >= 2 &&
+      totalChecked <= 3 &&
+      unchangedSlots >= 1 &&
+      unchangedCells >= 95 &&
+      blocksChanged <= 10;
+    if (sparseAnchorIntact) {
+      if (isTooltipLikely || Boolean(cmpPost?.isChanged) || changedCount > 0) {
+        return { action: 'hover-hold', reason: 'sparse-anchor-intact' };
+      }
+      return { action: 'steady', reason: 'unchanged' };
+    }
+
+    const tabChanged = Boolean(cmpPost?.isTabSwitch && cmpPre?.isTabSwitch);
+    if (tabChanged) {
+      return { action: 'tab-switch', reason: 'full-tab-switch' };
+    }
 
     // A true tab switch between two dark grids (e.g. Tablets sub-tab 1 -> empty sub-tab 2,
     // or a sparse 1-2 item Normal tab -> empty Normal tab where all items vanish WITHOUT a tooltip)
@@ -2561,45 +2596,48 @@
 
     // A PoE2 item hover tooltip is a single localized rectangle:
     //  1) 1-2 quadrants anywhere in the panel, OR
-    //  2) a tall/centered 6-mod tooltip crossing the center crosshairs (3-4 quadrants) while
-    //     keeping a compact bounding box and leaving the header bar & outer perimeter untouched!
+    //  2) a tall/wide 6-mod or Alt-compare tooltip touching 3-4 quadrants (even touching one edge!)
+    //     while keeping a bounded rectangle (`bboxW <= 11`, `bboxW * bboxH <= 132`) and leaving
+    //     at least half the panel (`unchangedCells >= 120`) completely untouched!
     const isSmallOrMidTooltip =
       changedCells >= 6 &&
       changedQuadrants <= 2 &&
       blocksChanged <= 8 &&
-      perimeterChanged <= 12 &&
-      topStripChanged <= 5 &&
-      (bboxW <= 11 || bboxH <= 12);
+      perimeterChanged <= 14 &&
+      topStripChanged <= 7 &&
+      (bboxW <= 11 || bboxH <= 13);
     const isTallCenterTooltip =
       changedCells >= 6 &&
       changedQuadrants >= 3 &&
-      blocksChanged <= 7 &&
-      perimeterChanged <= 6 &&
-      topStripChanged <= 3 &&
-      unchangedCells >= 160 &&
-      bboxW <= 10 &&
-      bboxH <= 12 &&
-      bboxW * bboxH <= 110;
+      blocksChanged <= 8 &&
+      perimeterChanged <= 10 &&
+      topStripChanged <= 6 &&
+      unchangedCells >= 120 &&
+      bboxW <= 11 &&
+      bboxH <= 13 &&
+      bboxW * bboxH <= 132;
     const isTooltipLikely = isSmallOrMidTooltip || isTallCenterTooltip;
 
     // Broadened dark-to-dark Special Tab switch detection (e.g. Currency -> Fragments/Tablets!):
     // Catches switching between two dark tabs even when dark black cells stay dark (`unchangedCells > 165`),
-    // while strictly staying immune to localized & tall PoE2 item hover tooltips!
+    // while strictly staying immune to localized, edge-touching & tall PoE2 item hover tooltips!
     const isFullPanelSwitch =
+      !isTallCenterTooltip &&
       changedCells >= 30 &&
       changedQuadrants >= 3 &&
       blocksChanged >= 5 &&
-      !isTallCenterTooltip &&
       (changedQuadrants === 4 ||
         perimeterChanged >= 10 ||
         topStripChanged >= 5 ||
         unchangedCells < 145 ||
         changedCells >= 58);
     const isHeaderAndBodySwitch =
+      !isTallCenterTooltip &&
       topStripChanged >= 5 &&
       changedCells >= 24 &&
       changedQuadrants >= 3;
     const isBorderSwitch =
+      !isTallCenterTooltip &&
       perimeterChanged >= 12 &&
       changedQuadrants >= 3 &&
       changedCells >= 26;

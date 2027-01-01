@@ -3540,4 +3540,139 @@ test('v2.24.0 scanner.html architecture invariants: persistent Stash hover + unc
   );
 });
 
+test('visionCore v2.25.0: anchored-items invariance & bright Alt-compare tooltips never drop or hide an open Stash overlay', () => {
+  // 1) Even if a gigantic top-row/edge Alt-compare tooltip trips isTabSwitch=true,
+  //    having >= 2 intact anchored Stash items (< 72% changed) MUST hold the overlay!
+  const giantEdgeTooltipDelta = visionCore.evaluateStashWatchDelta({
+    cmpPost: { isTabSwitch: true, isTooltipLikely: false, isChanged: true, changedCells: 92, unchangedCells: 140, changedQuadrants: 4, blocksChanged: 9 },
+    cmpPre: { isTabSwitch: true, isTooltipLikely: false, isChanged: true, changedCells: 92, unchangedCells: 140, changedQuadrants: 4, blocksChanged: 9 },
+    slotCheck: { slotsChanged: true, isLocalizedCluster: false, totalChecked: 12, changedCount: 6, changedQuads: 3, ratio: 0.5 },
+    committedItemCount: 12,
+  });
+  assert.equal(giantEdgeTooltipDelta.action, 'hover-hold');
+  assert.equal(giantEdgeTooltipDelta.reason, 'anchored-items-intact');
+
+  // 2) Sparse 3-item tab where a huge tooltip covers 2 items while 1 anchor + background stays intact -> hover-hold!
+  const sparseTooltipDelta = visionCore.evaluateStashWatchDelta({
+    cmpPost: { isTabSwitch: true, isTooltipLikely: false, isChanged: true, changedCells: 70, unchangedCells: 165, changedQuadrants: 3, blocksChanged: 7 },
+    cmpPre: { isTabSwitch: true, isTooltipLikely: false, isChanged: true, changedCells: 70, unchangedCells: 165, changedQuadrants: 3, blocksChanged: 7 },
+    slotCheck: { slotsChanged: true, isLocalizedCluster: false, totalChecked: 3, changedCount: 2, changedQuads: 2, ratio: 0.667 },
+    committedItemCount: 3,
+  });
+  assert.equal(sparseTooltipDelta.action, 'hover-hold');
+  assert.equal(sparseTooltipDelta.reason, 'sparse-anchor-intact');
+
+  // 3) Real tab switch where >= 80% of items vanish (0-1 intact anchors) -> tab-switch!
+  const realSwitchDelta = visionCore.evaluateStashWatchDelta({
+    cmpPost: { isTabSwitch: true, isTooltipLikely: false, isChanged: true, changedCells: 110, unchangedCells: 120, changedQuadrants: 4, blocksChanged: 11 },
+    cmpPre: { isTabSwitch: true, isTooltipLikely: false, isChanged: true, changedCells: 110, unchangedCells: 120, changedQuadrants: 4, blocksChanged: 11 },
+    slotCheck: { slotsChanged: true, isLocalizedCluster: false, totalChecked: 12, changedCount: 11, changedQuads: 4, ratio: 0.917 },
+    committedItemCount: 12,
+  });
+  assert.equal(realSwitchDelta.action, 'tab-switch');
+
+  // 4) Bright Alt-compare tooltip covering indigo slots (occupiedRatio=0, bright45Ratio >= 0.30, darkRatio ~0.52)
+  //    MUST keep isStillOpen=true (never falsely tripped by isHdrDarkenedGameplay!)
+  const w = 64, h = 64;
+  const buf = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const k = (y * w + x) * 4;
+      const inTooltipTextBand = x >= 10 && x <= 54 && y >= 10 && y <= 50 && (y % 3 !== 0);
+      if (inTooltipTextBand) {
+        buf[k] = 115; buf[k + 1] = 112; buf[k + 2] = 105; buf[k + 3] = 255;
+      } else {
+        buf[k] = 12; buf[k + 1] = 14; buf[k + 2] = 18; buf[k + 3] = 255;
+      }
+    }
+  }
+  const openRes = visionCore.detectStashOpenFromThumbnail(buf, w, h, { x: 0, y: 0, w: 1, h: 1 }, 'rgba');
+  assert.equal(openRes.isStillOpen, true, `Large bright tooltip inside open Stash must keep isStillOpen=true (got ${JSON.stringify(openRes)})`);
+});
+
+test('poeNinja v2.25.0: automatic new-league item discovery, Forgemarks/Vaal/Incursion/VaultKeys mapping & catalog reconciliation', () => {
+  // 1) New league category mappings
+  assert.equal(poeNinja.CORE_EXCHANGE_CATEGORIES.includes('Forgemarks'), true);
+  assert.equal(poeNinja.mapPoe2ScoutCategory('forgemarks', 'Bloodvial of Eldra'), 'Forgemarks');
+  assert.equal(poeNinja.mapPoe2ScoutCategory('vaal', 'Vaal Catalysing Infuser'), 'Vaal');
+  assert.equal(poeNinja.mapPoe2ScoutCategory('incursion', "Architect's Orb"), 'Incursion');
+  assert.equal(poeNinja.mapPoe2ScoutCategory('vaultkeys', "The Trialmaster's Reliquary Key"), 'VaultKeys');
+  assert.equal(poeNinja.mapPoe2ScoutCategory('map', 'Visions of Paradise'), 'UniqueTablets');
+  assert.equal(poeNinja.mapPoe2ScoutCategory('ultimatum', 'Soul Core of Tacati'), 'SoulCores');
+  assert.equal(poeNinja.mapPoe2ScoutCategory('brand_new_mechanic', 'Mystery Orb'), 'BrandNewMechanic');
+  assert.deepEqual(poeNinja.mapCategoryToTabId('Forgemarks', 'Bloodvial of Eldra'), { tabId: 'currency', subTab: 'Forgemarks' });
+  assert.deepEqual(poeNinja.mapCategoryToTabId('VaultKeys', "Olroth's Reliquary Key"), { tabId: 'fragments', subTab: 'Reliquary Keys' });
+
+  // 2) Cross-source dynamic discovery derives brand-new poe.ninja probes from scout slugs
+  const probes = poeNinja.derivePoeNinjaProbeCandidatesFromScout(
+    ['currency', 'forgemarks', 'crucible', 'sentinel_shards', 'weapon'],
+    new Set(['Currency', 'Forgemarks'])
+  );
+  assert.equal(probes.includes('Crucible'), true);
+  assert.equal(probes.includes('SentinelShards'), true);
+  assert.equal(probes.includes('Currency'), false);
+  assert.equal(probes.includes('Forgemarks'), false);
+  assert.equal(probes.includes('UniqueWeapons'), false);
+
+  // 3) Catalog fingerprint changes on item addition OR icon swap (even if count stays equal!),
+  //    but stays stable on pure price ticks!
+  const snapA = {
+    league: 'Fate of the Vaal',
+    activeCategories: ['Currency'],
+    prices: {
+      'divine orb': { name: 'Divine Orb', iconUrl: 'https://assets.poe.ninja/poe2/items/div.webp', category: 'Currency', aspect: 'square', chaosValue: 20, divineValue: 1 },
+      'old orb': { name: 'Old Orb', iconUrl: 'https://assets.poe.ninja/poe2/items/old.webp', category: 'Currency', aspect: 'square', chaosValue: 2, divineValue: 0.1 },
+    },
+  };
+  const snapAPriceTick = {
+    ...snapA,
+    prices: {
+      'divine orb': { ...snapA.prices['divine orb'], chaosValue: 25 },
+      'old orb': { ...snapA.prices['old orb'], chaosValue: 3 },
+    },
+  };
+  const snapASwappedItem = {
+    ...snapA,
+    prices: {
+      'divine orb': snapA.prices['divine orb'],
+      'bloodvial of eldra': { name: 'Bloodvial of Eldra', iconUrl: 'https://assets.poe.ninja/poe2/items/bv.webp', category: 'Forgemarks', aspect: 'square', chaosValue: 40, divineValue: 2 },
+    },
+  };
+  const snapNewLeague = {
+    league: 'Conquerors of Wraeclast',
+    activeCategories: ['Currency', 'Forgemarks'],
+    prices: {
+      ...snapA.prices,
+      'bloodvial of eldra': { name: 'Bloodvial of Eldra', iconUrl: 'https://assets.poe.ninja/poe2/items/bv.webp', category: 'Forgemarks', aspect: 'square', chaosValue: 40, divineValue: 2 },
+    },
+  };
+  assert.equal(poeNinja.computeCatalogFingerprint(snapA), poeNinja.computeCatalogFingerprint(snapAPriceTick));
+  assert.notEqual(poeNinja.computeCatalogFingerprint(snapA), poeNinja.computeCatalogFingerprint(snapASwappedItem));
+
+  const rec = poeNinja.reconcileLeagueCatalog(snapA, snapNewLeague);
+  assert.equal(rec.leagueChanged, true);
+  assert.equal(rec.addedCount, 1);
+  assert.deepEqual(rec.addedItems, ['Bloodvial of Eldra']);
+  assert.deepEqual(rec.addedCategories, ['Forgemarks']);
+  assert.equal(rec.catalogChanged, true);
+});
+
+test('v2.25.0 architecture invariants: hover-proof scanner + automatic league catalog sync wiring', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const scannerHtml = fs.readFileSync(path.join(__dirname, '..', 'src', 'scanner.html'), 'utf8');
+  const mainCjs = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.cjs'), 'utf8');
+  const visionJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'poe2Vision.js'), 'utf8');
+
+  assert.equal(/stillSameOpenStashUnderBrightTooltip/.test(scannerHtml), true);
+  assert.equal(/tooltipCoveringPaint/.test(scannerHtml), true);
+  assert.equal(/reqStableTicks = watchMode === 'track-processor' \? 2 : 1/.test(scannerHtml), true);
+  assert.equal(/catalogFingerprint/.test(scannerHtml), true);
+  assert.equal(/catalogFingerprint/.test(visionJs), true);
+  assert.equal(/reconcileLeagueCatalog/.test(mainCjs), true);
+  assert.equal(/discoveredCategories/.test(mainCjs), true);
+  assert.equal(/30 \* 60 \* 1000/.test(mainCjs), true);
+});
+
+
 

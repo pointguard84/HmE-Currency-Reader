@@ -484,7 +484,7 @@
         const prices = currentState?.priceCache?.prices;
         if (!prices) return;
         const count = Object.keys(prices).length;
-        const key = `${currentState.priceCache.league || ''}:${count}`;
+        const key = `${currentState.priceCache.league || ''}:${count}:${currentState.priceCache.catalogFingerprint || ''}`;
         if (count === 0 || iconsPrewarmedKey === key) return;
         iconsPrewarmedKey = key;
         api.reportScanStatus(`Lade ${count} offizielle PoE2 Item-Icons in den lokalen Cache...`);
@@ -708,11 +708,14 @@
         );
         const stillOpen = zone === 'ritual' ? liveOpen.isRitualStillOpen : liveOpen.isStillOpen;
         if (!stillOpen) return false;
+        let cmp = null;
         if (preScanWatchSig) {
           const liveSig = computeSignatureRgb(live.buf, live.w, live.h, live.format);
-          const cmp = compareSigs(liveSig, preScanWatchSig);
-          if (cmp.isTabSwitch) return false;
-          if (zone === 'ritual' && cmp.changedCells >= 16 && cmp.changedQuadrants >= 2) return false;
+          cmp = compareSigs(liveSig, preScanWatchSig);
+          if (zone === 'ritual') {
+            if (cmp.isTabSwitch) return false;
+            if (cmp.changedCells >= 16 && cmp.changedQuadrants >= 2) return false;
+          }
         }
         if (preScanWatchBuf && Array.isArray(items) && items.length > 0) {
           const slotCheck = vc.haveOverlaidSlotsChanged(
@@ -726,7 +729,19 @@
             64,
             64
           );
-          if (slotCheck.slotsChanged) return false;
+          if (zone === 'stash') {
+            const delta = vc.evaluateStashWatchDelta({
+              cmpPost: cmp,
+              cmpPre: cmp,
+              slotCheck,
+              committedItemCount: items.length,
+            });
+            if (delta.action === 'tab-switch') return false;
+          } else if (slotCheck.slotsChanged) {
+            return false;
+          }
+        } else if (zone === 'stash' && cmp && cmp.isTabSwitch) {
+          return false;
         }
         return true;
       }
@@ -1466,28 +1481,67 @@
             : reportedStashOpen;
 
           if (!stashHandledEarly && !stashDetected) {
-            pendingOpenSig = null;
-            openConfirmTicks = 0;
-            tooltipHoldSinceMs = 0;
-            closedMissCount++;
-            // Clear gameplay / desktop -> hide IMMEDIATELY on tick 1 (~50 ms!)
-            // Dark-dimmed screens (e.g. Windows Snipping Tool) -> brief 3-tick (~150 ms) hysteresis
-            const isClearlyNotDarkOverlay =
-              openCheck.darkRatio < 0.44 || openCheck.veryBrightRatio > 0.20;
-            const requiredMisses = isClearlyNotDarkOverlay
-              ? 1
-              : watchMode === 'track-processor'
-                ? 3
-                : 2;
-            if (reportedStashOpen && closedMissCount >= requiredMisses) {
-              triggerInstantHide(true, 'stash');
-              reportedStashOpen = false;
-              isOverlayTemporarilyHidden = false;
+            // BRIGHT-TOOLTIP GUARD (v2.25.0):
+            // Before treating an open Stash as closed, verify the panel wasn't merely brightened
+            // by a huge Alt-compare or 6-mod item tooltip while the rest of the Stash is still intact!
+            let stillSameOpenStashUnderBrightTooltip = false;
+            if (reportedStashOpen && lastPostOverlaySig) {
+              const closeSig = computeSignatureRgb(sample.buf, sample.w, sample.h, sample.format);
+              const closeCmp = compareSigs(closeSig, lastPostOverlaySig);
+              const closeSlots =
+                Boolean(lastPostOverlayBuf) && lastCommittedOverlayItems.length > 0
+                  ? vc.haveOverlaidSlotsChanged(
+                      sample.buf,
+                      sample.w,
+                      sample.h,
+                      sample.format,
+                      lastPostOverlayBuf,
+                      lastCommittedOverlayItems,
+                      lastPostOverlayFormat,
+                      lastPostOverlayW,
+                      lastPostOverlayH
+                    )
+                  : null;
+              const intactSlotCount = closeSlots
+                ? Math.max(0, (closeSlots.totalChecked || 0) - (closeSlots.changedCount || 0))
+                : 0;
+              if (
+                closeCmp.unchangedCells >= 64 ||
+                (closeSlots && closeSlots.totalChecked >= 4 && intactSlotCount >= 2 && closeSlots.ratio < 0.72)
+              ) {
+                stillSameOpenStashUnderBrightTooltip = true;
+              }
+            }
+
+            if (stillSameOpenStashUnderBrightTooltip) {
+              closedMissCount = 0;
               pendingChangeSig = null;
               stableChangeTicks = 0;
-              await api.reportStashVisibility(false);
+              stashHandledEarly = true;
+            } else {
+              pendingOpenSig = null;
+              openConfirmTicks = 0;
+              tooltipHoldSinceMs = 0;
+              closedMissCount++;
+              // Clear gameplay / desktop -> hide IMMEDIATELY on tick 1 (~50 ms!)
+              // Dark-dimmed screens or border cases -> brief 3-tick (~150 ms) hysteresis
+              const isClearlyNotDarkOverlay =
+                openCheck.darkRatio < 0.28 || openCheck.veryBrightRatio > 0.45;
+              const requiredMisses = isClearlyNotDarkOverlay
+                ? 1
+                : watchMode === 'track-processor'
+                  ? 3
+                  : 2;
+              if (reportedStashOpen && closedMissCount >= requiredMisses) {
+                triggerInstantHide(true, 'stash');
+                reportedStashOpen = false;
+                isOverlayTemporarilyHidden = false;
+                pendingChangeSig = null;
+                stableChangeTicks = 0;
+                await api.reportStashVisibility(false);
+              }
+              stashHandledEarly = true;
             }
-            stashHandledEarly = true;
           }
 
           if (!stashHandledEarly) {
@@ -1664,23 +1718,58 @@
               if (postPaintDelayTicks > 0) {
                 postPaintDelayTicks--;
                 if (postPaintDelayTicks === 0) {
+                  // POISON-PROOF BASELINE (v2.25.0):
+                  // Only snapshot lastPostOverlaySig/Buf if no item hover tooltip is currently
+                  // covering the panel right after paint; otherwise wait cleanly for a tooltip-free frame!
+                  const preCmp = lastWatchPreScanSig ? compareSigs(curSig, lastWatchPreScanSig) : null;
+                  const tooltipCoveringPaint = Boolean(
+                    preCmp && (preCmp.isTooltipLikely || preCmp.isTabSwitch || preCmp.changedCells >= 18)
+                  );
+                  if (!tooltipCoveringPaint) {
+                    lastPostOverlaySig = curSig;
+                    lastPostOverlayBuf = new Uint8Array(sample.buf);
+                    lastPostOverlayW = sample.w;
+                    lastPostOverlayH = sample.h;
+                    lastPostOverlayFormat = sample.format;
+                    if (!lastWatchPreScanSig) lastWatchPreScanSig = curSig;
+                  }
+                  pendingChangeSig = null;
+                  stableChangeTicks = 0;
+                  tooltipHoldSinceMs = 0;
+                }
+              } else if (!lastPostOverlaySig) {
+                const preCmp = lastWatchPreScanSig ? compareSigs(curSig, lastWatchPreScanSig) : null;
+                const tooltipStillCovering = Boolean(
+                  preCmp && (preCmp.isTooltipLikely || preCmp.changedCells >= 18)
+                );
+                if (!tooltipStillCovering) {
                   lastPostOverlaySig = curSig;
                   lastPostOverlayBuf = new Uint8Array(sample.buf);
                   lastPostOverlayW = sample.w;
                   lastPostOverlayH = sample.h;
                   lastPostOverlayFormat = sample.format;
                   if (!lastWatchPreScanSig) lastWatchPreScanSig = curSig;
-                  pendingChangeSig = null;
-                  stableChangeTicks = 0;
-                  tooltipHoldSinceMs = 0;
+                } else if (preCmp && preCmp.isTabSwitch && !preCmp.isTooltipLikely) {
+                  // User switched tabs while initial tooltip was still up -> trigger clean rescan!
+                  if (pendingChangeSig && compareSigs(curSig, pendingChangeSig).meanDiff <= 5.5) {
+                    stableChangeTicks++;
+                    const reqStable = watchMode === 'track-processor' ? 2 : 1;
+                    if (stableChangeTicks >= reqStable) {
+                      pendingChangeSig = null;
+                      stableChangeTicks = 0;
+                      lastCommittedOverlayItems = [];
+                      triggerInstantHide(true, 'stash');
+                      await runFullResScan({
+                        forceShowOverlay: false,
+                        clearOverlayFirst: false,
+                        verifyOpenBeforeCommit: true,
+                      });
+                    }
+                  } else {
+                    pendingChangeSig = curSig;
+                    stableChangeTicks = 0;
+                  }
                 }
-              } else if (!lastPostOverlaySig) {
-                lastPostOverlaySig = curSig;
-                lastPostOverlayBuf = new Uint8Array(sample.buf);
-                lastPostOverlayW = sample.w;
-                lastPostOverlayH = sample.h;
-                lastPostOverlayFormat = sample.format;
-                if (!lastWatchPreScanSig) lastWatchPreScanSig = curSig;
               } else {
                 const cmpPost = compareSigs(curSig, lastPostOverlaySig);
                 const cmpPre = lastWatchPreScanSig ? compareSigs(curSig, lastWatchPreScanSig) : cmpPost;
@@ -1699,7 +1788,7 @@
                         lastPostOverlayW,
                         lastPostOverlayH
                       )
-                    : { slotsChanged: false, isLocalizedCluster: false, changedCount: 0, changedQuads: 0, ratio: 0 };
+                    : { slotsChanged: false, isLocalizedCluster: false, changedCount: 0, totalChecked: 0, changedQuads: 0, ratio: 0 };
                 const stashDelta = vc.evaluateStashWatchDelta({
                   cmpPost,
                   cmpPre,
@@ -1709,27 +1798,27 @@
                 const likelyHoverTooltip = stashDelta.action === 'hover-hold';
 
                 if (likelyHoverTooltip) {
-                  // PERSISTENT STASH OVERLAY (v2.24.0):
-                  // Hovering over any item (small or tall 6-mod tooltip) keeps price tags 100% visible
-                  // and NEVER hides the overlay or triggers a tooltip-occluded rescan!
-                  // Overlay only clears/rescans when the user switches Stash tabs or closes the Stash.
+                  // PERSISTENT STASH OVERLAY (v2.25.0):
+                  // Hovering over any item (small, edge, top-row, or giant Alt-compare tooltip)
+                  // keeps price tags 100% visible and NEVER hides the overlay or triggers a rescan!
                   tooltipHoldSinceMs = 0;
                   pendingChangeSig = null;
                   stableChangeTicks = 0;
                 } else if (stashDelta.action === 'tab-switch') {
                   tooltipHoldSinceMs = 0;
-                  // ZERO GHOST TAGS INVARIANT: on ANY real tab switch (Currency -> Tablets, etc.),
-                  // immediately hide AND purge previous tab's cached items so old tags can NEVER return!
-                  if (hasVisibleOverlayTags || lastCommittedOverlayItems.length > 0) {
-                    lastCommittedOverlayItems = [];
-                    triggerInstantHide(true, 'stash');
-                  }
-
+                  // NON-DESTRUCTIVE 2-TICK TAB-SWITCH CONFIRMATION (v2.25.0):
+                  // Wait ~90-135 ms for the new tab frame to settle BEFORE hiding/purging old tags,
+                  // eliminating 100% of moving-mouse-hover glitches while keeping real tab switches snappy!
+                  const reqStableTicks = watchMode === 'track-processor' ? 2 : 1;
                   if (pendingChangeSig && compareSigs(curSig, pendingChangeSig).meanDiff <= 5.5) {
                     stableChangeTicks++;
-                    if (stableChangeTicks >= 1) {
+                    if (stableChangeTicks >= reqStableTicks) {
                       pendingChangeSig = null;
                       stableChangeTicks = 0;
+                      if (hasVisibleOverlayTags || lastCommittedOverlayItems.length > 0) {
+                        lastCommittedOverlayItems = [];
+                        triggerInstantHide(true, 'stash');
+                      }
                       await runFullResScan({
                         forceShowOverlay: false,
                         clearOverlayFirst: false,

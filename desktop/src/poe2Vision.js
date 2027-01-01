@@ -351,7 +351,7 @@ window.ExileLensVision = (() => {
       byUrl.get(entry.iconUrl).push(entry);
     }
 
-    const key = `${priceCache?.league || ''}:${byUrl.size}:v223`;
+    const key = `${priceCache?.league || ''}:${byUrl.size}:${priceCache?.catalogFingerprint || ''}:v225`;
     if (cachedKey === key && cachedBuckets && cachedBuckets.totalCount > 0) {
       return cachedBuckets;
     }

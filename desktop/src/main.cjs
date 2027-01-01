@@ -21,6 +21,8 @@ const {
   fetchPoeNinjaSnapshot,
   normalizeKey,
   computePriceSnapshotHash,
+  computeCatalogFingerprint,
+  reconcileLeagueCatalog,
 } = require('./poeNinja.cjs');
 const {
   buildOverOneDivineSummary,
@@ -40,9 +42,9 @@ const {
 const APP_DIR = path.resolve(__dirname, '..');
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.24.0';
+    return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version || '2.25.0';
   } catch {
-    return '2.24.0';
+    return '2.25.0';
   }
 })();
 
@@ -269,6 +271,9 @@ function buildSlimPriceCache(cache) {
     leagues: cache.leagues,
     divineToChaos: cache.divineToChaos,
     activeCategories: cache.activeCategories,
+    discoveredCategories: Array.isArray(cache.discoveredCategories) ? cache.discoveredCategories : [],
+    catalogFingerprint: cache.catalogFingerprint || computeCatalogFingerprint(cache),
+    newlyAddedCount: Number(cache.newlyAddedCount) || 0,
     itemCount,
     fetchedAt: cache.fetchedAt,
     offlineFallback: Boolean(cache.offlineFallback),
@@ -500,14 +505,54 @@ function clearPriceRetryTimer() {
 async function refreshPricesFromPoeNinja() {
   clearPriceRetryTimer();
   try {
+    const prevCache = priceCache;
+    const combinedExtraCategories = Array.from(
+      new Set([
+        ...(Array.isArray(config.extraCategories) ? config.extraCategories : []),
+        ...(Array.isArray(config.discoveredCategories) ? config.discoveredCategories : []),
+      ])
+    );
     const snap = await fetchPoeNinjaSnapshot(config.leagueOverride || null, {
-      extraCategories: config.extraCategories || [],
+      extraCategories: combinedExtraCategories,
+      probeFutureCategories: true,
+      includePoe2Scout: true,
     });
     priceRetryAttempt = 0;
+
+    // Automatically reconcile newly added league items, discovered categories & league rollovers!
+    const reconciliation = reconcileLeagueCatalog(prevCache, snap);
+    if (Array.isArray(snap.discoveredCategories) && snap.discoveredCategories.length > 0) {
+      const mergedDiscovered = Array.from(
+        new Set([
+          ...(Array.isArray(config.discoveredCategories) ? config.discoveredCategories : []),
+          ...snap.discoveredCategories,
+        ])
+      ).slice(0, 48);
+      if (
+        !Array.isArray(config.discoveredCategories) ||
+        mergedDiscovered.length !== config.discoveredCategories.length
+      ) {
+        config.discoveredCategories = mergedDiscovered;
+        writeJsonSafe(paths.config, config);
+      }
+    }
+
     const nextHash = computePriceSnapshotHash(snap);
-    const pricesChanged = nextHash !== lastPriceHash;
-    priceCache = snap;
+    const pricesChanged = nextHash !== lastPriceHash || reconciliation.catalogChanged;
+    priceCache = {
+      ...snap,
+      catalogFingerprint: reconciliation.catalogFingerprint,
+      newlyAddedCount: reconciliation.addedCount,
+      newlyAddedSample: reconciliation.addedItems.slice(0, 6),
+      lastCatalogSyncAt: snap.fetchedAt,
+    };
     lastError = null;
+
+    if (reconciliation.leagueChanged) {
+      lastScanStatus = `Neue Liga erkannt: „${reconciliation.nextLeague}“ (${reconciliation.totalItems} Items automatisch geladen).`;
+    } else if (reconciliation.addedCount > 0 && prevCache && Object.keys(prevCache.prices || {}).length > 0) {
+      lastScanStatus = `Liga-Abgleich: +${reconciliation.addedCount} neue Liga-Items automatisch hinzugefügt (${reconciliation.totalItems} gesamt).`;
+    }
 
     if (pricesChanged) {
       lastPriceHash = nextHash;
@@ -1257,6 +1302,7 @@ app.whenReady().then(async () => {
     leagueOverride: null,
     sessionBaseline: null,
     extraCategories: [],
+    discoveredCategories: [],
     ...savedConfig,
     roi: mergedRoi,
     ritualRoi: savedRitualRoi ? { ...savedRitualRoi } : null,
@@ -1353,7 +1399,8 @@ app.whenReady().then(async () => {
   setInterval(() => runGitUpdateCheck({ autoInstallIfEnabled: true }), 30 * 60 * 1000);
 
   await refreshPricesFromPoeNinja();
-  setInterval(refreshPricesFromPoeNinja, 60 * 60 * 1000);
+  // Auto-sync live league catalog & newly added league items every 30 minutes
+  setInterval(refreshPricesFromPoeNinja, 30 * 60 * 1000);
 });
 
 app.on('will-quit', async () => {
