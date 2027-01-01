@@ -52,8 +52,12 @@
       // ROI change, instant-hide, epoch & SAME-PIPELINE watcher baselines (Primary Stash ROI)
       let watcherEpoch = 0;
       let lastWatchPreScanSig = null;   // Same-pipeline sig captured right before scan
-      let lastPostOverlaySig = null;    // Same-pipeline sig captured ~200 ms AFTER overlay painted
-      let lastPostOverlayBuf = null;    // Same-pipeline buffer captured ~200 ms AFTER overlay painted
+      let lastWatchPreScanBuf = null;   // Same-pipeline buf captured right before scan
+      let lastWatchPreScanW = 0;
+      let lastWatchPreScanH = 0;
+      let lastWatchPreScanFormat = 'rgba';
+      let lastPostOverlaySig = null;    // Same-pipeline sig captured ~225 ms AFTER overlay painted
+      let lastPostOverlayBuf = null;    // Same-pipeline buffer captured ~225 ms AFTER overlay painted
       let lastPostOverlayW = 0;
       let lastPostOverlayH = 0;
       let lastPostOverlayFormat = 'rgba';
@@ -66,6 +70,7 @@
       let stableChangeTicks = 0;
       let tooltipHoldSinceMs = 0;
       let postPaintDelayTicks = 0;
+      let postPaintWaitTicks = 0;
       let closedMissCount = 0;
       let reportedStashOpen = false;
       let hasVisibleOverlayTags = false;
@@ -247,8 +252,12 @@
           watchMode = 'thumb-fallback';
           // Reset same-pipeline baselines when switching capture pipeline
           lastWatchPreScanSig = null;
+          lastWatchPreScanBuf = null;
+          lastWatchPreScanW = 0;
+          lastWatchPreScanH = 0;
           lastPostOverlaySig = null;
           lastPostOverlayBuf = null;
+          postPaintWaitTicks = 0;
           ritualWatchPreScanSig = null;
           ritualPostOverlaySig = null;
           ritualPostOverlayBuf = null;
@@ -773,6 +782,9 @@
           let inspected = preCaptured?.inspected || null;
           let preScanWatchSig = preCaptured?.watchSig || null;
           let preScanWatchBuf = preCaptured?.watchBuf || null;
+          let preScanWatchW = preCaptured?.watchW || 0;
+          let preScanWatchH = preCaptured?.watchH || 0;
+          let preScanWatchFormat = preCaptured?.watchFormat || 'rgba';
 
           if (!cap) {
             if (clearOverlayFirst && hasVisibleOverlayTags) {
@@ -785,6 +797,9 @@
             if (preLive) {
               preScanWatchSig = computeSignatureRgb(preLive.buf, preLive.w, preLive.h, preLive.format);
               preScanWatchBuf = preLive.buf;
+              preScanWatchW = preLive.w;
+              preScanWatchH = preLive.h;
+              preScanWatchFormat = preLive.format || 'rgba';
             }
             const dispId = currentState?.config?.roi?.displayId ?? currentState?.displayBounds?.id ?? null;
             cap = await api.captureRoiNative(norm, dispId, { hideControlWin: Boolean(hideControlWin) });
@@ -885,7 +900,13 @@
             }
             lastRejectedOpenSig = null;
             if (preScanWatchSig) lastWatchPreScanSig = preScanWatchSig;
-            // Invalidate previous post-overlay baseline until DWM finishes compositing the new tags (~200 ms)
+            if (preScanWatchBuf && preScanWatchW > 0 && preScanWatchH > 0) {
+              lastWatchPreScanBuf = new Uint8Array(preScanWatchBuf);
+              lastWatchPreScanW = preScanWatchW;
+              lastWatchPreScanH = preScanWatchH;
+              lastWatchPreScanFormat = preScanWatchFormat || 'rgba';
+            }
+            // Invalidate previous post-overlay baseline until DWM finishes compositing the new tags (~225 ms)
             lastPostOverlaySig = null;
             lastPostOverlayBuf = null;
             lastCommittedOverlayItems = Array.isArray(result.items) ? result.items : [];
@@ -893,7 +914,8 @@
             isOverlayTemporarilyHidden = false;
             pendingChangeSig = null;
             stableChangeTicks = 0;
-            postPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
+            postPaintWaitTicks = 0;
+            postPaintDelayTicks = watchMode === 'track-processor' ? 5 : 2;
           } else {
             hasVisibleOverlayTags = false;
             isOverlayTemporarilyHidden = false;
@@ -1650,6 +1672,10 @@
                               lastRejectedOpenAt = Date.now();
                             } else if (isLiveFrameStillMatching(norm, openWatchSig, openWatchBuf, preResult.items)) {
                               lastWatchPreScanSig = openWatchSig;
+                              lastWatchPreScanBuf = openWatchBuf;
+                              lastWatchPreScanW = sample.w;
+                              lastWatchPreScanH = sample.h;
+                              lastWatchPreScanFormat = sample.format || 'rgba';
                               lastPostOverlaySig = null;
                               lastPostOverlayBuf = null;
                               lastRejectedOpenSig = null;
@@ -1667,7 +1693,8 @@
                               if (committed) {
                                 lastCommittedOverlayItems = Array.isArray(preResult.items) ? preResult.items : [];
                                 hasVisibleOverlayTags = lastCommittedOverlayItems.length > 0;
-                                postPaintDelayTicks = watchMode === 'track-processor' ? 4 : 2;
+                                postPaintWaitTicks = 0;
+                                postPaintDelayTicks = watchMode === 'track-processor' ? 5 : 2;
                               }
                             }
                           } finally {
@@ -1689,6 +1716,9 @@
                                 inspected,
                                 watchSig: openWatchSig,
                                 watchBuf: openWatchBuf,
+                                watchW: sample.w,
+                                watchH: sample.h,
+                                watchFormat: sample.format || 'rgba',
                               },
                             });
                             // If Stash ROI overlaps Ritual ROI and Stash found 0 items, yield cleanly
@@ -1718,20 +1748,44 @@
               if (postPaintDelayTicks > 0) {
                 postPaintDelayTicks--;
                 if (postPaintDelayTicks === 0) {
-                  // POISON-PROOF BASELINE (v2.25.0):
-                  // Only snapshot lastPostOverlaySig/Buf if no item hover tooltip is currently
-                  // covering the panel right after paint; otherwise wait cleanly for a tooltip-free frame!
+                  // SELF-FLICKER-PROOF BASELINE (v2.25.1):
+                  // Our own freshly painted price tags on dark tabs (Abyss/Breach/Currency) never touch
+                  // the upper-center slot interiors (`preSlotCheck.changedCount <= 1`), so they are
+                  // ALWAYS accepted immediately as the new baseline — never triggering a rescan loop!
                   const preCmp = lastWatchPreScanSig ? compareSigs(curSig, lastWatchPreScanSig) : null;
-                  const tooltipCoveringPaint = Boolean(
-                    preCmp && (preCmp.isTooltipLikely || preCmp.isTabSwitch || preCmp.changedCells >= 18)
-                  );
-                  if (!tooltipCoveringPaint) {
+                  const preSlotCheck =
+                    Boolean(lastWatchPreScanBuf) &&
+                    lastWatchPreScanW > 0 &&
+                    lastWatchPreScanH > 0 &&
+                    lastCommittedOverlayItems.length > 0
+                      ? vc.haveOverlaidSlotsChanged(
+                          sample.buf,
+                          sample.w,
+                          sample.h,
+                          sample.format,
+                          lastWatchPreScanBuf,
+                          lastCommittedOverlayItems,
+                          lastWatchPreScanFormat,
+                          lastWatchPreScanW,
+                          lastWatchPreScanH
+                        )
+                      : null;
+                  const acceptBaseline = vc.shouldAcceptPostOverlayBaseline({
+                    preCmp,
+                    preSlotCheck,
+                    waitTicks: postPaintWaitTicks,
+                    maxWaitTicks: 10,
+                  });
+                  if (acceptBaseline) {
                     lastPostOverlaySig = curSig;
                     lastPostOverlayBuf = new Uint8Array(sample.buf);
                     lastPostOverlayW = sample.w;
                     lastPostOverlayH = sample.h;
                     lastPostOverlayFormat = sample.format;
                     if (!lastWatchPreScanSig) lastWatchPreScanSig = curSig;
+                    postPaintWaitTicks = 0;
+                  } else {
+                    postPaintWaitTicks++;
                   }
                   pendingChangeSig = null;
                   stableChangeTicks = 0;
@@ -1739,36 +1793,39 @@
                 }
               } else if (!lastPostOverlaySig) {
                 const preCmp = lastWatchPreScanSig ? compareSigs(curSig, lastWatchPreScanSig) : null;
-                const tooltipStillCovering = Boolean(
-                  preCmp && (preCmp.isTooltipLikely || preCmp.changedCells >= 18)
-                );
-                if (!tooltipStillCovering) {
+                const preSlotCheck =
+                  Boolean(lastWatchPreScanBuf) &&
+                  lastWatchPreScanW > 0 &&
+                  lastWatchPreScanH > 0 &&
+                  lastCommittedOverlayItems.length > 0
+                    ? vc.haveOverlaidSlotsChanged(
+                        sample.buf,
+                        sample.w,
+                        sample.h,
+                        sample.format,
+                        lastWatchPreScanBuf,
+                        lastCommittedOverlayItems,
+                        lastWatchPreScanFormat,
+                        lastWatchPreScanW,
+                        lastWatchPreScanH
+                      )
+                    : null;
+                const acceptBaseline = vc.shouldAcceptPostOverlayBaseline({
+                  preCmp,
+                  preSlotCheck,
+                  waitTicks: postPaintWaitTicks,
+                  maxWaitTicks: 10,
+                });
+                if (acceptBaseline) {
                   lastPostOverlaySig = curSig;
                   lastPostOverlayBuf = new Uint8Array(sample.buf);
                   lastPostOverlayW = sample.w;
                   lastPostOverlayH = sample.h;
                   lastPostOverlayFormat = sample.format;
                   if (!lastWatchPreScanSig) lastWatchPreScanSig = curSig;
-                } else if (preCmp && preCmp.isTabSwitch && !preCmp.isTooltipLikely) {
-                  // User switched tabs while initial tooltip was still up -> trigger clean rescan!
-                  if (pendingChangeSig && compareSigs(curSig, pendingChangeSig).meanDiff <= 5.5) {
-                    stableChangeTicks++;
-                    const reqStable = watchMode === 'track-processor' ? 2 : 1;
-                    if (stableChangeTicks >= reqStable) {
-                      pendingChangeSig = null;
-                      stableChangeTicks = 0;
-                      lastCommittedOverlayItems = [];
-                      triggerInstantHide(true, 'stash');
-                      await runFullResScan({
-                        forceShowOverlay: false,
-                        clearOverlayFirst: false,
-                        verifyOpenBeforeCommit: true,
-                      });
-                    }
-                  } else {
-                    pendingChangeSig = curSig;
-                    stableChangeTicks = 0;
-                  }
+                  postPaintWaitTicks = 0;
+                } else {
+                  postPaintWaitTicks++;
                 }
               } else {
                 const cmpPost = compareSigs(curSig, lastPostOverlaySig);
@@ -1868,8 +1925,12 @@
       function resetStashWatcherState() {
         watcherEpoch++;
         lastWatchPreScanSig = null;
+        lastWatchPreScanBuf = null;
+        lastWatchPreScanW = 0;
+        lastWatchPreScanH = 0;
         lastPostOverlaySig = null;
         lastPostOverlayBuf = null;
+        postPaintWaitTicks = 0;
         lastPostOverlayW = 0;
         lastPostOverlayH = 0;
         lastCommittedOverlayItems = [];
@@ -1995,8 +2056,12 @@
             consecutiveBlackFrames = 0;
             lastProcessedSeq = -1;
             lastWatchPreScanSig = null;
+            lastWatchPreScanBuf = null;
+            lastWatchPreScanW = 0;
+            lastWatchPreScanH = 0;
             lastPostOverlaySig = null;
             lastPostOverlayBuf = null;
+            postPaintWaitTicks = 0;
             ritualWatchPreScanSig = null;
             ritualPostOverlaySig = null;
             ritualPostOverlayBuf = null;

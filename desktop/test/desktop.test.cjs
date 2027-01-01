@@ -3665,7 +3665,7 @@ test('v2.25.0 architecture invariants: hover-proof scanner + automatic league ca
   const visionJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'poe2Vision.js'), 'utf8');
 
   assert.equal(/stillSameOpenStashUnderBrightTooltip/.test(scannerHtml), true);
-  assert.equal(/tooltipCoveringPaint/.test(scannerHtml), true);
+  assert.equal(/shouldAcceptPostOverlayBaseline/.test(scannerHtml), true);
   assert.equal(/reqStableTicks = watchMode === 'track-processor' \? 2 : 1/.test(scannerHtml), true);
   assert.equal(/catalogFingerprint/.test(scannerHtml), true);
   assert.equal(/catalogFingerprint/.test(visionJs), true);
@@ -3673,6 +3673,67 @@ test('v2.25.0 architecture invariants: hover-proof scanner + automatic league ca
   assert.equal(/discoveredCategories/.test(mainCjs), true);
   assert.equal(/30 \* 60 \* 1000/.test(mainCjs), true);
 });
+
+test('visionCore v2.25.1: dark Abyss/Special Tab price tags NEVER trigger a post-paint flicker loop', () => {
+  // 1) Abyss / Breach / Currency dark tab: our own freshly painted gold/white price tags change
+  // 35 signature cells across all 4 quadrants (`isTabSwitch: true` vs pre-scan baseline),
+  // while the upper-center slot interiors remain untouched (`changedCount: 0` or `1`).
+  // Must accept IMMEDIATELY as post-overlay baseline -> ZERO flicker!
+  assert.equal(
+    visionCore.shouldAcceptPostOverlayBaseline({
+      preCmp: { isTabSwitch: true, isTooltipLikely: false, changedCells: 35, changedQuadrants: 4 },
+      preSlotCheck: { slotsChanged: false, changedCount: 0, totalChecked: 18 },
+      waitTicks: 0,
+      maxWaitTicks: 10,
+    }),
+    true
+  );
+  assert.equal(
+    visionCore.shouldAcceptPostOverlayBaseline({
+      preCmp: { isTabSwitch: true, isTooltipLikely: true, changedCells: 22, changedQuadrants: 3 },
+      preSlotCheck: { slotsChanged: false, changedCount: 1, totalChecked: 18 },
+      waitTicks: 0,
+      maxWaitTicks: 10,
+    }),
+    true
+  );
+
+  // 2) Real hover tooltip actively covering >= 2 item interiors during DWM paint: defer briefly
+  // while waitTicks < maxWaitTicks, then force-accept at waitTicks >= maxWaitTicks (never deadlocks!).
+  assert.equal(
+    visionCore.shouldAcceptPostOverlayBaseline({
+      preCmp: { isTabSwitch: false, isTooltipLikely: true, changedCells: 28, changedQuadrants: 2 },
+      preSlotCheck: { slotsChanged: true, changedCount: 3, totalChecked: 18 },
+      waitTicks: 0,
+      maxWaitTicks: 10,
+    }),
+    false
+  );
+  assert.equal(
+    visionCore.shouldAcceptPostOverlayBaseline({
+      preCmp: { isTabSwitch: false, isTooltipLikely: true, changedCells: 28, changedQuadrants: 2 },
+      preSlotCheck: { slotsChanged: true, changedCount: 3, totalChecked: 18 },
+      waitTicks: 10,
+      maxWaitTicks: 10,
+    }),
+    true
+  );
+
+  // 3) Architectural invariant on scanner.html: the `else if (!lastPostOverlaySig)` branch MUST
+  // use `shouldAcceptPostOverlayBaseline` and NEVER call `triggerInstantHide` or `runFullResScan`!
+  const fs = require('fs');
+  const path = require('path');
+  const scannerHtml = fs.readFileSync(path.join(__dirname, '..', 'src', 'scanner.html'), 'utf8');
+  const nullBaselineMatch = scannerHtml.match(
+    /else if \(!lastPostOverlaySig\) \{([\s\S]*?)\} else \{\s*const cmpPost = compareSigs/
+  );
+  assert.ok(nullBaselineMatch, 'expected else if (!lastPostOverlaySig) block in scanner.html');
+  const block = nullBaselineMatch[1];
+  assert.equal(/shouldAcceptPostOverlayBaseline/.test(block), true);
+  assert.equal(/triggerInstantHide/.test(block), false);
+  assert.equal(/runFullResScan/.test(block), false);
+});
+
 
 
 

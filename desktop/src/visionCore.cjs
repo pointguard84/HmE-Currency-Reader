@@ -2468,6 +2468,28 @@
   }
 
   /**
+   * Pure post-paint baseline gate (v2.25.1): distinguishes our own freshly painted price tags
+   * (which can change 20-45 signature cells across dark tabs like Abyss/Breach/Currency while
+   * leaving the upper-center slot interiors untouched -> `preSlotCheck.changedCount <= 1`) from
+   * a real hover tooltip covering items right during DWM paint (`isTooltipLikely && changedCount >= 2`).
+   * Guarantees dark Special Tabs NEVER enter a self-inflicted hide/rescan flicker loop!
+   */
+  function shouldAcceptPostOverlayBaseline({
+    preCmp = null,
+    preSlotCheck = null,
+    waitTicks = 0,
+    maxWaitTicks = 10,
+  } = {}) {
+    if (waitTicks >= maxWaitTicks) return true;
+    const isTooltip = Boolean(preCmp?.isTooltipLikely);
+    const coveredSlots = Number(preSlotCheck?.changedCount) || 0;
+    if (isTooltip && coveredSlots >= 2) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
    * Perceptual gamma-lift LUT (v -> v^0.45) for ROI tab-switch signatures.
    * Restores gamma=2.2 Windows HDR/WGC dark streams ((x^2.2)^0.45 ≈ x) AND gently boosts
    * dark Special Tab color/art contrast (Abyss vs Breach vs Ritual vs Expedition) in SDR
@@ -4856,6 +4878,7 @@
     detectStashOpenFromThumbnail,
     evaluateOverlayRecoveryState,
     evaluateStashWatchDelta,
+    shouldAcceptPostOverlayBaseline,
     evaluateRitualWatchDelta,
     computeRoiSignatureRgb,
     compareRoiSignatures,
